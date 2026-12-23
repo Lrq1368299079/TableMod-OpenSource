@@ -40,7 +40,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (instanceMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        // 第二个实例：唤醒已有实例打开管理窗口，然后安静退出。
+        // 第二个实例：让已有实例显示管理窗口和已启用的挂件，然后退出。
         HWND existing = FindWindowW(kControllerClass, nullptr);
         if (existing) PostMessageW(existing, WM_APP_SHOW_MANAGER, 0, 0);
         CloseHandle(instanceMutex);
@@ -63,9 +63,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         ui::ShowMessage(nullptr, app.startupNotice.c_str(), kAppName, MB_OK | MB_ICONINFORMATION);
     }
 
-    if (openManagerOnStart) {
-        app.OpenManager();
-    }
+    app.ShowLaunchWindows(openManagerOnStart);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

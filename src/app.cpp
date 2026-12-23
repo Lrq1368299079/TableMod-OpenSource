@@ -933,6 +933,18 @@ void App::ToggleAutoStart() {
                     kAppName, MB_OK | MB_ICONWARNING);
 }
 
+void App::ShowLaunchWindows(bool showManager) {
+    if (showManager) OpenManager();
+
+    // 有编辑窗口或模态对话框时，优先保留用户当前操作的窗口。
+    if (editor || appearance || (manager && !IsWindowEnabled(manager))) return;
+
+    // 启动时把已启用的挂件带到前面，保留键盘焦点和常驻置顶设置。
+    if (data.settings.widgetVisible && widget && IsWindowVisible(widget)) {
+        SetWindowPos(widget, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
 void App::OpenManager(const std::wstring& focusId) {
     if (editor) {
         SetForegroundWindow(editor);
@@ -1158,7 +1170,7 @@ LRESULT CALLBACK App::ControllerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             app->TrayMessage(wParam, lParam);
             return 0;
         case WM_APP_SHOW_MANAGER:
-            app->OpenManager();
+            app->ShowLaunchWindows(true);
             return 0;
         case WM_COMMAND:
             if (lParam == 0) app->HandleCommand(LOWORD(wParam));

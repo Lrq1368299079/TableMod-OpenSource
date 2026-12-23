@@ -46,6 +46,45 @@ void Pump(int milliseconds = 150) {
     } while (GetTickCount64() - start < static_cast<ULONGLONG>(milliseconds));
 }
 
+void TestLaunchWindowOrder(App& app) {
+    const bool originalTopmost = app.data.settings.widgetTopmost;
+    app.data.settings.widgetTopmost = false;
+    app.OpenManager();
+    if (!app.manager || !app.widget) {
+        Check(false, "launch ordering test has both windows");
+        app.data.settings.widgetTopmost = originalTopmost;
+        return;
+    }
+
+    auto widgetAboveManager = [&app] {
+        for (HWND hwnd = GetWindow(app.manager, GW_HWNDPREV); hwnd; hwnd = GetWindow(hwnd, GW_HWNDPREV)) {
+            if (hwnd == app.widget) return true;
+        }
+        return false;
+    };
+    const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    SetWindowPos(app.manager, HWND_TOP, 0, 0, 0, 0, flags);
+    Check(!widgetAboveManager(), "normal-order manager can cover the widget before launching again");
+    SendMessageW(app.controller, WM_APP_SHOW_MANAGER, 0, 0);
+    Check(widgetAboveManager() && IsWindowVisible(app.manager) && IsWindowVisible(app.widget) &&
+          !(GetWindowLongPtrW(app.widget, GWL_EXSTYLE) & WS_EX_TOPMOST),
+          "second launch raises the widget without making it topmost or hiding the manager");
+
+    SetWindowPos(app.manager, HWND_TOP, 0, 0, 0, 0, flags);
+    EnableWindow(app.manager, FALSE);
+    SendMessageW(app.controller, WM_APP_SHOW_MANAGER, 0, 0);
+    Check(!widgetAboveManager(), "second launch leaves modal manager interactions in front of the widget");
+    EnableWindow(app.manager, TRUE);
+
+    app.SetWidgetVisible(false);
+    SendMessageW(app.controller, WM_APP_SHOW_MANAGER, 0, 0);
+    Check(!IsWindowVisible(app.widget) && !app.data.settings.widgetVisible,
+          "second launch respects an intentionally hidden widget");
+    app.data.settings.widgetTopmost = originalTopmost;
+    ManagerDestroy();
+    app.SetWidgetVisible(true);
+}
+
 int GetPngEncoderClsid(CLSID* clsid) {
     UINT count = 0;
     UINT bytes = 0;
@@ -620,6 +659,7 @@ int wmain(int argc, wchar_t** argv) {
     Check(IsWindowVisible(app.widget), "widget is visible on startup");
     Check(std::wstring(kAppName) == L"TableMod" && (!app.trayAdded || app.lastTrayTip.starts_with(kAppName)),
           "TableMod app and tray name");
+    TestLaunchWindowOrder(app);
     TestMenu(app.widget, 0, 9, &snapDir);
     TestMenu(app.widget, 0, 9, &snapDir, true);
     Snap(app.widget, snapDir, L"01_widget_empty.png");

@@ -20,7 +20,7 @@ constexpr wchar_t kEditorClass[] = L"TableMod.Editor";
 constexpr wchar_t kPopupClass[] = L"TableMod.Popup";
 
 constexpr wchar_t kAppName[] = L"TableMod";
-constexpr wchar_t kAppVersion[] = L"1.2.0";
+constexpr wchar_t kAppVersion[] = L"1.2.1";
 constexpr wchar_t kRunValueName[] = L"TableMod";
 constexpr wchar_t kMutexName[] = L"Local\\TableMod.Reminder.SingleInstance";
 
@@ -122,6 +122,7 @@ public:
     void SetWidgetVisible(bool visible);
 
     // 窗口与系统集成
+    void ShowLaunchWindows(bool showManager);
     void OpenManager(const std::wstring& focusId = L"");
     void OpenEditor(const std::wstring& id);
     void CloseEditor();
