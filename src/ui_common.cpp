@@ -179,7 +179,25 @@ void DrawText(Gdiplus::Graphics& g, const std::wstring& text, const Gdiplus::Rec
     Gdiplus::RectF drawRect = rect;
     if (!wrap && hAlign == Gdiplus::StringAlignmentCenter) {
         drawRect.X += px * 0.035f;
-        drawRect.Y += px * 0.085f;
+        if (i18n::English()) {
+            // Latin letters with descenders (e.g. Pending, English, early)
+            // and punctuation have different visible heights from CJK glyphs.
+            // Center the actual glyph outline vertically, not the font line box.
+            Gdiplus::FontFamily family;
+            Gdiplus::GraphicsPath glyphs;
+            Gdiplus::RectF ink;
+            if (font->GetFamily(&family) == Gdiplus::Ok &&
+                glyphs.AddString(text.c_str(), static_cast<INT>(text.size()), &family,
+                    font->GetStyle(), px, rect, &fmt) == Gdiplus::Ok &&
+                glyphs.GetBounds(&ink) == Gdiplus::Ok && ink.Height > 0.0f) {
+                const float correction = (rect.Y + rect.Height * 0.5f) - (ink.Y + ink.Height * 0.5f);
+                drawRect.Y += std::clamp(correction, -px * 0.3f, px * 0.3f);
+            } else {
+                drawRect.Y -= px * 0.04f;
+            }
+        } else {
+            drawRect.Y += px * 0.085f;
+        }
     }
     g.DrawString(text.c_str(), static_cast<INT>(text.size()), font.get(), drawRect, &fmt, &brush);
 }
@@ -489,8 +507,9 @@ int ShowMessage(HWND owner, const wchar_t* text, const wchar_t* title, UINT flag
             }
             ApplyLightTitleBar(dlg, GetSysColor(COLOR_3DFACE));
             const bool confirm = (m.flags & MB_TYPEMASK) == MB_YESNO;
-            if (confirm) SetDlgItemTextW(dlg, IDOK, L"否(&N)");
-            else ShowWindow(GetDlgItem(dlg, IDYES), SW_HIDE);
+            SetDlgItemTextW(dlg, IDYES, i18n::Tr(L"是(&Y)", L"&Yes"));
+            SetDlgItemTextW(dlg, IDOK, confirm ? i18n::Tr(L"否(&N)", L"&No") : i18n::Tr(L"确定", L"OK"));
+            if (!confirm) ShowWindow(GetDlgItem(dlg, IDYES), SW_HIDE);
             LPCWSTR icon = IDI_INFORMATION;
             switch (m.flags & MB_ICONMASK) {
                 case MB_ICONERROR: icon = IDI_ERROR; break;
@@ -532,7 +551,8 @@ int ShowMessage(HWND owner, const wchar_t* text, const wchar_t* title, UINT flag
     };
     const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_MESSAGE),
                                            owner, proc, reinterpret_cast<LPARAM>(&message));
-    if (answer == -1) return MessageBoxW(owner, text, title, flags);
+    if (answer == -1) return MessageBoxExW(owner, text, title, flags,
+        i18n::English() ? MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US) : 0);
     return static_cast<int>(answer);
 }
 

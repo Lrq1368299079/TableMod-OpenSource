@@ -98,7 +98,7 @@ public:
         if (!ParseValue(out, 0)) return false;
         SkipWs();
         if (pos_ != text_.size()) {
-            Fail(L"JSON 末尾存在多余内容");
+            Fail(i18n::Tr(L"JSON 末尾存在多余内容", L"Extra content after JSON"));
             return false;
         }
         return true;
@@ -128,12 +128,12 @@ private:
 
     bool ParseValue(JsonValue& out, int depth) {
         if (depth > 48) {
-            Fail(L"JSON 嵌套过深");
+            Fail(i18n::Tr(L"JSON 嵌套过深", L"JSON nesting too deep"));
             return false;
         }
         SkipWs();
         if (pos_ >= text_.size()) {
-            Fail(L"JSON 意外结束");
+            Fail(i18n::Tr(L"JSON 意外结束", L"Unexpected end of JSON"));
             return false;
         }
         const char c = text_[pos_];
@@ -165,7 +165,7 @@ private:
             return true;
         }
         if (c == '-' || (c >= '0' && c <= '9')) return ParseInteger(out);
-        Fail(L"JSON 中存在无法识别的值");
+        Fail(i18n::Tr(L"JSON 中存在无法识别的值", L"Unrecognized JSON value"));
         return false;
     }
 
@@ -177,25 +177,25 @@ private:
             ++pos_;
         }
         if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
-            Fail(L"非法 JSON 数字");
+            Fail(i18n::Tr(L"非法 JSON 数字", L"Invalid JSON number"));
             return false;
         }
         uint64_t value = 0;
         while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
             const unsigned digit = static_cast<unsigned>(text_[pos_] - '0');
             if (value > (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - digit) / 10) {
-                Fail(L"JSON 整数超出范围");
+                Fail(i18n::Tr(L"JSON 整数超出范围", L"JSON integer out of range"));
                 return false;
             }
             value = value * 10 + digit;
             ++pos_;
         }
         if (pos_ < text_.size() && (text_[pos_] == '.' || text_[pos_] == 'e' || text_[pos_] == 'E')) {
-            Fail(L"这里只支持整数 JSON 字段");
+            Fail(i18n::Tr(L"这里只支持整数 JSON 字段", L"Only integer JSON fields are supported"));
             return false;
         }
         if (pos_ == start) {
-            Fail(L"非法 JSON 数字");
+            Fail(i18n::Tr(L"非法 JSON 数字", L"Invalid JSON number"));
             return false;
         }
         out = JsonValue{};
@@ -206,7 +206,7 @@ private:
 
     bool ParseHex4(uint32_t& out) {
         if (pos_ + 4 > text_.size()) {
-            Fail(L"\\u 转义不完整");
+            Fail(i18n::Tr(L"\\u 转义不完整", L"Incomplete \\u escape"));
             return false;
         }
         uint32_t value = 0;
@@ -217,7 +217,7 @@ private:
             else if (c >= 'a' && c <= 'f') value |= static_cast<uint32_t>(c - 'a' + 10);
             else if (c >= 'A' && c <= 'F') value |= static_cast<uint32_t>(c - 'A' + 10);
             else {
-                Fail(L"\\u 转义包含非法十六进制字符");
+                Fail(i18n::Tr(L"\\u 转义包含非法十六进制字符", L"Invalid hex digit in \\u escape"));
                 return false;
             }
         }
@@ -227,7 +227,7 @@ private:
 
     bool ParseString(std::string& out) {
         if (pos_ >= text_.size() || text_[pos_] != '"') {
-            Fail(L"此处需要字符串");
+            Fail(i18n::Tr(L"此处需要字符串", L"Expected a string"));
             return false;
         }
         ++pos_;
@@ -236,7 +236,7 @@ private:
             const unsigned char c = static_cast<unsigned char>(text_[pos_++]);
             if (c == '"') return true;
             if (c < 0x20) {
-                Fail(L"字符串中包含未转义的控制字符");
+                Fail(i18n::Tr(L"字符串中包含未转义的控制字符", L"Unescaped control character in string"));
                 return false;
             }
             if (c != '\\') {
@@ -244,7 +244,7 @@ private:
                 continue;
             }
             if (pos_ >= text_.size()) {
-                Fail(L"字符串转义不完整");
+                Fail(i18n::Tr(L"字符串转义不完整", L"Incomplete string escape"));
                 return false;
             }
             const char esc = text_[pos_++];
@@ -262,30 +262,30 @@ private:
                     if (!ParseHex4(cp)) return false;
                     if (cp >= 0xD800 && cp <= 0xDBFF) {
                         if (pos_ + 2 > text_.size() || text_[pos_] != '\\' || text_[pos_ + 1] != 'u') {
-                            Fail(L"JSON 中的高代理项没有配对");
+                            Fail(i18n::Tr(L"JSON 中的高代理项没有配对", L"Unpaired high surrogate"));
                             return false;
                         }
                         pos_ += 2;
                         uint32_t low = 0;
                         if (!ParseHex4(low)) return false;
                         if (low < 0xDC00 || low > 0xDFFF) {
-                            Fail(L"JSON 中的代理项配对无效");
+                            Fail(i18n::Tr(L"JSON 中的代理项配对无效", L"Invalid surrogate pair"));
                             return false;
                         }
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
                     } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-                        Fail(L"JSON 中存在孤立的低代理项");
+                        Fail(i18n::Tr(L"JSON 中存在孤立的低代理项", L"Unpaired low surrogate"));
                         return false;
                     }
                     AppendUtf8(out, cp);
                     break;
                 }
                 default:
-                    Fail(L"JSON 中存在未知转义");
+                    Fail(i18n::Tr(L"JSON 中存在未知转义", L"Unknown JSON escape"));
                     return false;
             }
         }
-        Fail(L"JSON 字符串没有结束引号");
+        Fail(i18n::Tr(L"JSON 字符串没有结束引号", L"Unterminated JSON string"));
         return false;
     }
 
@@ -304,7 +304,7 @@ private:
             out.array.push_back(std::move(item));
             SkipWs();
             if (pos_ >= text_.size()) {
-                Fail(L"JSON 数组没有结束");
+                Fail(i18n::Tr(L"JSON 数组没有结束", L"Unterminated JSON array"));
                 return false;
             }
             if (text_[pos_] == ',') {
@@ -315,7 +315,7 @@ private:
                 ++pos_;
                 return true;
             }
-            Fail(L"JSON 数组中出现意外字符");
+            Fail(i18n::Tr(L"JSON 数组中出现意外字符", L"Unexpected character in JSON array"));
             return false;
         }
     }
@@ -335,7 +335,7 @@ private:
             if (!ParseString(key)) return false;
             SkipWs();
             if (pos_ >= text_.size() || text_[pos_] != ':') {
-                Fail(L"JSON 对象缺少冒号");
+                Fail(i18n::Tr(L"JSON 对象缺少冒号", L"Missing colon in JSON object"));
                 return false;
             }
             ++pos_;
@@ -344,7 +344,7 @@ private:
             out.object.emplace_back(std::move(key), std::move(value));
             SkipWs();
             if (pos_ >= text_.size()) {
-                Fail(L"JSON 对象没有结束");
+                Fail(i18n::Tr(L"JSON 对象没有结束", L"Unterminated JSON object"));
                 return false;
             }
             if (text_[pos_] == ',') {
@@ -355,7 +355,7 @@ private:
                 ++pos_;
                 return true;
             }
-            Fail(L"JSON 对象中出现意外字符");
+            Fail(i18n::Tr(L"JSON 对象中出现意外字符", L"Unexpected character in JSON object"));
             return false;
         }
     }
@@ -476,7 +476,7 @@ bool WriteAllBytes(const std::wstring& path, const std::string& bytes, std::wstr
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        detail = L"无法写入临时数据文件（错误 " + std::to_wstring(GetLastError()) + L"）";
+        detail = i18n::Tr(L"无法写入临时数据文件（错误 ", L"Cannot write temporary data file (error ") + std::to_wstring(GetLastError()) + i18n::Tr(L"）", L")");
         return false;
     }
     size_t done = 0;
@@ -486,14 +486,14 @@ bool WriteAllBytes(const std::wstring& path, const std::string& bytes, std::wstr
         const DWORD chunk = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1 << 20));
         if (!WriteFile(file, bytes.data() + done, chunk, &wrote, nullptr) || wrote == 0) {
             ok = false;
-            detail = L"写入数据失败（错误 " + std::to_wstring(GetLastError()) + L"）";
+            detail = i18n::Tr(L"写入数据失败（错误 ", L"Could not write data (error ") + std::to_wstring(GetLastError()) + i18n::Tr(L"）", L")");
             break;
         }
         done += wrote;
     }
     if (ok && !FlushFileBuffers(file)) {
         ok = false;
-        detail = L"刷新数据到磁盘失败（错误 " + std::to_wstring(GetLastError()) + L"）";
+        detail = i18n::Tr(L"刷新数据到磁盘失败（错误 ", L"Could not flush data to disk (error ") + std::to_wstring(GetLastError()) + i18n::Tr(L"）", L")");
     }
     CloseHandle(file);
     return ok;
@@ -520,6 +520,7 @@ std::string SerializeData(const AppData& data) {
     out += "    \"widgetBgG\": "; AppendInt(out, a.green); out += ",\n";
     out += "    \"widgetBgB\": "; AppendInt(out, a.blue); out += ",\n";
     out += "    \"fontFamily\": "; AppendEscapedJson(out, a.fontFamily); out += ",\n";
+    out += "    \"language\": "; AppendEscapedJson(out, data.settings.language == UiLanguage::English ? L"en" : L"zh"); out += ",\n";
     out += "    \"soundEnabled\": "; out += data.settings.soundEnabled ? "true" : "false"; out += ",\n";
     out += "    \"autoStart\": "; out += data.settings.autoStart ? "true" : "false"; out += "\n";
     out += "  },\n";
@@ -542,7 +543,7 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
         return false;
     }
     if (root.type != JsonValue::Type::Object) {
-        detail = L"数据文件根节点不是对象";
+        detail = i18n::Tr(L"数据文件根节点不是对象", L"Data file root is not an object");
         return false;
     }
 
@@ -573,6 +574,7 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
         // LOGFONT face names are at most 31 UTF-16 units; do not preserve control characters.
         if (!family.empty() && family.size() < 32 && family.find_first_of(L"\r\n\t") == std::wstring::npos &&
             std::none_of(family.begin(), family.end(), [](wchar_t c) { return c < 32; })) a.fontFamily = family;
+        s.language = GetWideString(settings, "language", L"zh") == L"en" ? UiLanguage::English : UiLanguage::Chinese;
         s.soundEnabled = GetBool(settings, "soundEnabled", true);
         s.autoStart = GetBool(settings, "autoStart", false);
         data.settings = s;
@@ -581,12 +583,12 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
     const JsonValue* reminders = root.Find("reminders");
     if (reminders) {
         if (reminders->type != JsonValue::Type::Array) {
-            detail = L"reminders 字段不是数组";
+            detail = i18n::Tr(L"reminders 字段不是数组", L"The reminders field is not an array");
             return false;
         }
         for (const auto& item : reminders->array) {
             if (item.type != JsonValue::Type::Object) {
-                detail = L"reminders 中存在非对象条目";
+                detail = i18n::Tr(L"reminders 中存在非对象条目", L"Non-object item in reminders");
                 return false;
             }
             Reminder r{};
@@ -636,11 +638,14 @@ LoadOutcome LoadData(const std::wstring& path, AppData& out, std::wstring& detai
             std::wstring backupParseError;
             if (DeserializeData(backupText, recovered, backupParseError)) {
                 out = std::move(recovered);
-                detail = L"主数据文件无法解析（" + parseError + L"），已从备份恢复。";
+                i18n::ScopedLanguage language(out.settings.language);
+                AppData unused;
+                DeserializeData(text, unused, parseError);
+                detail = i18n::Tr(L"主数据文件无法解析（", L"Cannot parse the main data file (") + parseError + i18n::Tr(L"），已从备份恢复。", L"). Restored from backup.");
                 return LoadOutcome::RecoveredBackup;
             }
         }
-        detail = L"数据文件格式错误：" + parseError;
+        detail = i18n::Tr(L"数据文件格式错误：", L"Invalid data file: ") + parseError;
         return LoadOutcome::Error;
     }
 
@@ -652,14 +657,15 @@ LoadOutcome LoadData(const std::wstring& path, AppData& out, std::wstring& detai
             std::wstring backupParseError;
             if (DeserializeData(backupText, recovered, backupParseError)) {
                 out = std::move(recovered);
-                detail = L"主数据文件不存在，已从备份恢复。";
+                i18n::ScopedLanguage language(out.settings.language);
+                detail = i18n::Tr(L"主数据文件不存在，已从备份恢复。", L"Main data file missing. Restored from backup.");
                 return LoadOutcome::RecoveredBackup;
             }
         }
         return LoadOutcome::NotFound;
     }
 
-    detail = L"无法读取数据文件（错误 " + std::to_wstring(readError) + L"）";
+    detail = i18n::Tr(L"无法读取数据文件（错误 ", L"Could not read data file (error ") + std::to_wstring(readError) + i18n::Tr(L"）", L")");
     return LoadOutcome::Error;
 }
 
@@ -681,7 +687,7 @@ bool SaveData(const std::wstring& path, const AppData& data, std::wstring& detai
     }
 
     if (!MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        detail = L"替换数据文件失败（错误 " + std::to_wstring(GetLastError()) + L"）";
+        detail = i18n::Tr(L"替换数据文件失败（错误 ", L"Could not replace data file (error ") + std::to_wstring(GetLastError()) + i18n::Tr(L"）", L")");
         DeleteFileW(tempPath.c_str());
         return false;
     }

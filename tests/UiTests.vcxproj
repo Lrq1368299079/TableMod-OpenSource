@@ -51,6 +51,7 @@
     <ClCompile Include="ui_smoke.cpp" />
     <ClCompile Include="..\src\app.cpp" />
     <ClCompile Include="..\src\appearance.cpp" />
+    <ClCompile Include="..\src\calendar.cpp" />
     <ClCompile Include="..\src\editor.cpp" />
     <ClCompile Include="..\src\manager.cpp" />
     <ClCompile Include="..\src\model.cpp" />

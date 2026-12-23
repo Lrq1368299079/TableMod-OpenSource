@@ -249,14 +249,14 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
         ui::FillRect(g, ui::kBg, RectF(0, 0, W, H));
 
         // ---------------- Header ----------------
-        ui::DrawTextAt(g, L"提醒事项", pad, 21.0f * S, 430.0f * S, 40.0f * S, 26.0f * S, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, i18n::Tr(L"提醒事项", L"Reminders"), pad, 21.0f * S, 430.0f * S, 40.0f * S, 26.0f * S, ui::TSBold, ui::kInk);
 
         const auto active = g_app->ActiveSorted();
         const auto completed = g_app->CompletedSorted();
         std::wstring subtitle;
         if (st->filter == 0) {
             if (active.empty()) {
-                subtitle = L"还没有待提醒事项，点右上角新建一条吧。";
+                subtitle = i18n::Tr(L"还没有待提醒事项，点右上角新建一条吧。", L"No pending reminders. Select New to add one.");
             } else {
                 size_t overdue = 0;
                 size_t undated = 0;
@@ -265,21 +265,22 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                     else if (r->due <= now) ++overdue;
                 }
                 const size_t scheduled = active.size() - undated;
-                if (scheduled > 0) subtitle = std::to_wstring(scheduled) + L" 条待提醒";
+                if (scheduled > 0) subtitle = std::to_wstring(scheduled) + i18n::Tr(L" 条待提醒", scheduled == 1 ? L" reminder" : L" reminders");
                 if (undated > 0) {
                     if (!subtitle.empty()) subtitle += L" · ";
-                    subtitle += std::to_wstring(undated) + L" 条待办";
+                    subtitle += std::to_wstring(undated) + i18n::Tr(L" 条待办", undated == 1 ? L" to-do" : L" to-dos");
                 }
                 if (overdue > 0) {
-                    subtitle += L" · 其中 " + std::to_wstring(overdue) + L" 条已到时间";
+                    subtitle += i18n::Tr(L" · 其中 ", L" · ") + std::to_wstring(overdue) + i18n::Tr(L" 条已到时间", L" due");
                 } else if (scheduled > 0) {
-                    subtitle += L" · 下一个：" + model::FormatDateText(active.front()->due, now);
+                    subtitle += i18n::Tr(L" · 下一个：", L" · Next: ") + model::FormatDateText(active.front()->due, now);
                 }
             }
         } else {
             subtitle = completed.empty()
-                ? L"完成的事项会收纳在这里。"
-                : L"已完成 " + std::to_wstring(completed.size()) + L" 条，可随时恢复或删除。";
+                ? i18n::Tr(L"完成的事项会收纳在这里。", L"Completed items appear here.")
+                : i18n::English() ? std::to_wstring(completed.size()) + L" done · Restore or delete anytime."
+                                  : L"已完成 " + std::to_wstring(completed.size()) + L" 条，可随时恢复或删除。";
         }
         ui::DrawTextAt(g, subtitle, pad, 62.0f * S, W - pad * 2.0f - 142.0f * S, 22.0f * S,
                        12.5f * S, ui::TSRegular, ui::kMuted);
@@ -288,9 +289,9 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
         {
             const bool hovered = st->hoverKind == MH_NEW;
             ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.newBtn, 20.0f * S);
-            const auto group = ui::CenterIconLabel(g, lo.newBtn, L"新建提醒", 13 * S, ui::TSBold, 14 * S, 14 * S, 6 * S);
+            const auto group = ui::CenterIconLabel(g, lo.newBtn, i18n::Tr(L"新建提醒", L"New reminder"), 13 * S, ui::TSBold, 14 * S, 14 * S, 6 * S);
             ui::DrawPlusIcon(g, group.icon, ui::kSurface, std::max(1.6f, 1.9f * S));
-            ui::DrawText(g, L"新建提醒", group.text, 13 * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
+            ui::DrawText(g, i18n::Tr(L"新建提醒", L"New reminder"), group.text, 13 * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
         }
 
         // ---------------- Tabs ----------------
@@ -304,8 +305,8 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
             ui::DrawText(g, label, r, 13.0f * S, activeTab ? ui::TSBold : ui::TSRegular,
                          activeTab ? ui::kSurface : (hovered ? ui::kInk : ui::kMuted), StringAlignmentCenter);
         };
-        drawTab(lo.tabActive, L"待处理  " + std::to_wstring(active.size()), st->filter == 0, MH_TAB_ACTIVE);
-        drawTab(lo.tabDone, L"已完成  " + std::to_wstring(completed.size()), st->filter == 1, MH_TAB_DONE);
+        drawTab(lo.tabActive, i18n::Tr(L"待处理  ", L"Pending  ") + std::to_wstring(active.size()), st->filter == 0, MH_TAB_ACTIVE);
+        drawTab(lo.tabDone, i18n::Tr(L"已完成  ", L"Done  ") + std::to_wstring(completed.size()), st->filter == 1, MH_TAB_DONE);
 
         // ---------------- List ----------------
         if (lo.items.empty()) {
@@ -322,18 +323,18 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                 ui::DrawCheckIcon(g, RectF(cx - 13.0f * S, iconTop + 13.0f * S, 26.0f * S, 26.0f * S),
                                   ui::kTeal, std::max(2.0f, 2.3f * S));
             }
-            ui::DrawTextAt(g, activeEmpty ? L"还没有待提醒事项" : L"还没有已完成的提醒",
+            ui::DrawTextAt(g, activeEmpty ? i18n::Tr(L"还没有待提醒事项", L"No pending reminders") : i18n::Tr(L"还没有已完成的提醒", L"No completed reminders"),
                            cx - 200.0f * S, iconTop + 67.0f * S, 400.0f * S, 30.0f * S,
                            18.0f * S, ui::TSBold, ui::kInk, StringAlignmentCenter);
             const std::wstring emptySub = activeEmpty
-                ? L"把重要的事记下来，到点我来叫你。"
-                : L"完成一次性的提醒后，会收纳在这里。";
+                ? i18n::Tr(L"把重要的事记下来，到点我来叫你。", L"Add a reminder to stay on track.")
+                : i18n::Tr(L"完成一次性的提醒后，会收纳在这里。", L"Completed one-time reminders appear here.");
             ui::DrawTextAt(g, emptySub, cx - 220.0f * S, iconTop + 99.0f * S, 440.0f * S, 22.0f * S,
                            12.5f * S, ui::TSRegular, ui::kMuted, StringAlignmentCenter);
             if (activeEmpty) {
                 const bool hovered = st->hoverKind == MH_EMPTY_NEW;
                 ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.emptyBtn, 19.0f * S);
-                ui::DrawText(g, L"新建提醒", lo.emptyBtn, 13.0f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
+                ui::DrawText(g, i18n::Tr(L"新建提醒", L"New reminder"), lo.emptyBtn, 13.0f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
             }
         } else {
             g.SetClip(RectF(0.0f, lo.listTop, W, lo.viewH));
@@ -392,7 +393,7 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
 
                 // 日期与标签
                 const float metaY = card.Y + 34.0f * S;
-                const std::wstring dateStr = r->undated ? L"未定日期" : model::FormatFullDateTime(r->due);
+                const std::wstring dateStr = r->undated ? i18n::Tr(L"未定日期", L"No date") : model::FormatFullDateTime(r->due);
                 const float dateW = ui::MeasureText(g, dateStr, 12.5f * S, ui::TSBold).Width;
                 const float dateDrawW = std::min(textW, dateW + 2.0f * S);
                 ui::DrawText(g, dateStr, RectF(textX, metaY, dateDrawW, 23.0f * S),
@@ -422,11 +423,11 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                 COLORREF chipBg = ui::kAccentSoft;
                 COLORREF chipFg = ui::kAccentDark;
                 if (isDone) {
-                    chipText = L"已完成";
+                    chipText = i18n::Tr(L"已完成", L"Done");
                     chipBg = ui::kTealSoft;
                     chipFg = ui::kTeal;
                 } else if (r->undated) {
-                    chipText = L"待办";
+                    chipText = i18n::Tr(L"待办", L"To-do");
                     chipBg = ui::kSurfaceAlt;
                     chipFg = ui::kInkSoft;
                 } else {
@@ -448,13 +449,21 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                         ui::FillRoundRect(g, danger ? ui::kDangerSoft : ui::kSurfaceAlt, r, 9.0f * S);
                     }
                     RectF textRect = r;
-                    textRect.X += S;
-                    ui::DrawText(g, label, textRect, 12.0f * S, ui::TSBold,
+                    float labelPx = 12.0f * S;
+                    if (i18n::English()) {
+                        // Keep the original hit target and show the whole action
+                        // (not "Rest...") within it, including with a wider font.
+                        const float measured = ui::MeasureText(g, label, labelPx, ui::TSBold).Width;
+                        if (measured > 0.0f) labelPx *= std::min(1.0f, (r.Width - 4.0f * S) / measured);
+                    } else {
+                        textRect.X += S;
+                    }
+                    ui::DrawText(g, label, textRect, labelPx, ui::TSBold,
                                  danger ? (hovered ? ui::kDanger : ui::kMuted) : (hovered ? ui::kAccentDark : ui::kInkSoft),
                                  StringAlignmentCenter);
                 };
-                drawTextAction(primary, isDone ? L"恢复" : L"编辑", primaryHover, false);
-                drawTextAction(del, L"删除", deleteHover, true);
+                drawTextAction(primary, isDone ? i18n::Tr(L"恢复", L"Restore") : i18n::Tr(L"编辑", L"Edit"), primaryHover, false);
+                drawTextAction(del, i18n::Tr(L"删除", L"Delete"), deleteHover, true);
             }
             g.ResetClip();
 
@@ -468,19 +477,19 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
 
         // ---------------- Footer ----------------
         ui::FillRect(g, ui::kBorder, lo.footerLine, 210);
-        DrawFooterToggle(g, lo.footerAuto, L"开机自启", S, g_app->IsAutoStartEnabled(), st->hoverKind == MH_TOGGLE_AUTO);
-        DrawFooterToggle(g, lo.footerSound, L"提示音", S, g_app->data.settings.soundEnabled, st->hoverKind == MH_TOGGLE_SOUND);
+        DrawFooterToggle(g, lo.footerAuto, i18n::Tr(L"开机自启", L"Startup"), S, g_app->IsAutoStartEnabled(), st->hoverKind == MH_TOGGLE_AUTO);
+        DrawFooterToggle(g, lo.footerSound, i18n::Tr(L"提示音", L"Sound"), S, g_app->data.settings.soundEnabled, st->hoverKind == MH_TOGGLE_SOUND);
         {
             const RectF& r = lo.footerAppearance;
             const bool hovered = st->hoverKind == MH_APPEARANCE;
             const COLORREF ink = hovered ? ui::kAccentDark : ui::kInkSoft;
             if (hovered) ui::FillRoundRect(g, ui::kAccentSoft, r, 12.0f * S);
-            const auto group = ui::CenterIconLabel(g, r, L"外观设置", 12 * S, ui::TSRegular, 14 * S, 14 * S, 6 * S);
+            const auto group = ui::CenterIconLabel(g, r, i18n::Tr(L"外观设置", L"Appearance"), 12 * S, ui::TSRegular, 14 * S, 14 * S, 6 * S);
             ui::DrawSlidersIcon(g, group.icon.X, group.icon.Y, S, ink);
-            ui::DrawText(g, L"外观设置", group.text, 12 * S, ui::TSRegular, ink, StringAlignmentCenter);
+            ui::DrawText(g, i18n::Tr(L"外观设置", L"Appearance"), group.text, 12 * S, ui::TSRegular, ink, StringAlignmentCenter);
         }
         if (W > 510 * S) {
-            ui::DrawTextAt(g, L"本地保存 · 离线运行", W - pad - 150 * S, lo.footerTop + 14 * S, 150 * S, 26 * S,
+            ui::DrawTextAt(g, i18n::Tr(L"本地保存 · 离线运行", L"Local · Offline"), W - pad - 150 * S, lo.footerTop + 14 * S, 150 * S, 26 * S,
                            11 * S, ui::TSRegular, ui::kMuted, StringAlignmentFar);
         }
     });
@@ -492,8 +501,8 @@ void ConfirmAndDelete(HWND owner, const std::wstring& id) {
     if (!r) return;
     std::wstring title = r->title;
     if (title.size() > 70) title = title.substr(0, 69) + L"…";
-    const std::wstring text = L"确定要删除「" + title + L"」吗？\n\n删除后无法恢复。";
-    const int answer = ui::ShowMessage(owner, text.c_str(), L"删除提醒", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    const std::wstring text = i18n::Tr(L"确定要删除「", L"Delete “") + title + i18n::Tr(L"」吗？\n\n删除后无法恢复。", L"”?\n\nThis cannot be undone.");
+    const int answer = ui::ShowMessage(owner, text.c_str(), i18n::Tr(L"删除提醒", L"Delete reminder"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
     if (answer == IDYES) {
         g_app->DeleteReminder(id);
     }
@@ -716,7 +725,7 @@ HWND CreateManagerWindow() {
     w = std::min<int>(w, std::max<int>(MulDiv(400, dpi, 96), work.right - work.left - margin * 2));
     h = std::min<int>(h, std::max<int>(MulDiv(320, dpi, 96), work.bottom - work.top - margin * 2));
 
-    const std::wstring caption = std::wstring(kAppName) + L" · 提醒管理";
+    const std::wstring caption = std::wstring(kAppName) + i18n::Tr(L" · 提醒管理", L" · Reminder manager");
     HWND hwnd = CreateWindowExW(0, kManagerClass, caption.c_str(), style,
                                 CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr, g_app->hInst, nullptr);
     if (!hwnd) return nullptr;
@@ -796,6 +805,7 @@ void ManagerHide() {
 
 void ManagerRefresh() {
     if (!g_app) return;
+    if (g_app->manager && IsWindow(g_app->manager)) SetWindowTextW(g_app->manager, (std::wstring(kAppName) + i18n::Tr(L" · 提醒管理", L" · Reminder manager")).c_str());
     if (g_app->manager && IsWindow(g_app->manager) && IsWindowVisible(g_app->manager) &&
         !IsIconic(g_app->manager)) {
         ManagerState* st = StateOf(g_app->manager);

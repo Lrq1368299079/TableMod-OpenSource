@@ -90,6 +90,102 @@ static void TestTimeBasics() {
     CHECK_EQ_STR(FormatFullDateTime(LocalEpoch(2026, 12, 20, 9, 5)), L"2026年12月20日 周日 09:05");
 }
 
+static void TestQuickEntry() {
+    using R = QuickParseResult;
+    const int64_t now = LocalEpoch(2026, 12, 23, 14, 0); // Wednesday
+    const auto verify = [&](const wchar_t* sentence, const wchar_t* title, int64_t due, Repeat repeat,
+                            int64_t reference = 0) {
+        Reminder result;
+        CHECK(ParseQuickReminder(sentence, reference ? reference : now, result) == R::Ok);
+        CHECK_EQ_STR(result.title, title);
+        CHECK_EQ_LL(result.due, due);
+        CHECK(result.repeat == repeat && result.leadMinutes == 0 && !result.undated);
+    };
+    verify(L"明天提醒我十点交作业", L"交作业", LocalEpoch(2026,12,24,10,0), Repeat::None);
+    verify(L"每周五早上八点提醒我上课", L"上课", LocalEpoch(2026,12,25,8,0), Repeat::Weekly);
+    verify(L"提醒我明天下午三点半开会", L"开会", LocalEpoch(2026,12,24,15,30), Repeat::None);
+    verify(L"后天上午九点二十五分提醒我提交报告", L"提交报告", LocalEpoch(2026,12,25,9,25), Repeat::None);
+    verify(L"每天18:30提醒我阅读", L"阅读", LocalEpoch(2026,12,23,18,30), Repeat::Daily);
+    verify(L"工作日早上八点提醒我上班", L"上班", LocalEpoch(2026,12,28,8,0), Repeat::Weekdays,
+           LocalEpoch(2026,12,25,17,0));
+    verify(L"每星期五早上八点提醒我上课", L"上课", LocalEpoch(2027,1,1,8,0), Repeat::Weekly,
+           LocalEpoch(2026,12,25,9,0));
+    verify(L"每周五早上八点提醒我上课", L"上课", LocalEpoch(2026,12,25,8,0), Repeat::Weekly,
+           LocalEpoch(2026,12,25,7,0));
+    verify(L"Remind me to submit homework tomorrow at 10 am", L"submit homework", LocalEpoch(2026,12,24,10,0), Repeat::None);
+    verify(L"Every Friday at 8 am remind me to Attend Class", L"Attend Class", LocalEpoch(2026,12,25,8,0), Repeat::Weekly);
+    verify(L"Remind me to Call Mom at 8:15 pm tomorrow", L"Call Mom", LocalEpoch(2026,12,24,20,15), Repeat::None);
+    verify(L"Remind me tomorrow at 10 am to submit homework", L"submit homework", LocalEpoch(2026,12,24,10,0), Repeat::None);
+    verify(L"Remind me at 10 am tomorrow to submit homework", L"submit homework", LocalEpoch(2026,12,24,10,0), Repeat::None);
+    verify(L"明天８：３０，提醒我３号作业", L"３号作业", LocalEpoch(2026,12,24,8,30), Repeat::None);
+    verify(L"Remind me to renew passport on 2027-01-02 at 09:30", L"renew passport", LocalEpoch(2027,1,2,9,30), Repeat::None);
+    verify(L"明天提醒我十点交作业", L"交作业", LocalEpoch(2027,1,1,10,0), Repeat::None,
+           LocalEpoch(2026,12,31,22,0));
+    verify(L"明天凌晨十二点提醒我记录", L"记录", LocalEpoch(2026,12,24,0,0), Repeat::None);
+    verify(L"Remind me to check in tomorrow at 12 pm", L"check in", LocalEpoch(2026,12,24,12,0), Repeat::None);
+    verify(L"Remind me to check in tomorrow at 12 am", L"check in", LocalEpoch(2026,12,24,0,0), Repeat::None);
+    for (const auto* bad : {L"", L"提醒我交作业", L"明天提醒我", L"明天25:00提醒我上课",
+                            L"明天十点六十分提醒我上课", L"2027-02-30 10:00提醒我上课",
+                            L"今天十点提醒我交作业", L"明天十点提醒我",
+                            L"Remind me to call tomorrow at 13 pm", L"Remind me to call tomorrow at 08:75",
+                            L"Remind me to call tomorrow at 8", L"tomorrow at 10:00 am"}) {
+        Reminder unchanged; unchanged.title = L"existing"; unchanged.due = 123; unchanged.repeat = Repeat::Monthly;
+        CHECK(ParseQuickReminder(bad, now, unchanged) != R::Ok);
+        CHECK(unchanged.title == L"existing" && unchanged.due == 123 && unchanged.repeat == Repeat::Monthly);
+    }
+    Reminder weekly;
+    CHECK(ParseQuickReminder(L"每周五早上八点提醒我上课", now, weekly) == R::Ok);
+    CHECK_EQ_LL(NextOccurrenceAfterDue(weekly), LocalEpoch(2027,1,1,8,0));
+    CHECK_EQ_STR(ScheduledRepeatLabel(weekly.repeat, weekly.due), L"每周五");
+    {
+        i18n::ScopedLanguage en(UiLanguage::English);
+        CHECK_EQ_STR(ScheduledRepeatLabel(weekly.repeat, weekly.due), L"Every Fri");
+        CHECK(ParseQuickReminder(L"明天提醒我十点交作业", now, weekly) == R::Ok);
+    }
+}
+
+static void TestLanguage() {
+    AppData data;
+    data.settings.language = UiLanguage::English;
+    Reminder r;
+    r.id = L"lang-test";
+    r.title = L"中文 reminder";
+    r.note = L"原始备注";
+    data.reminders.push_back(r);
+    AppData restored;
+    std::wstring error;
+    CHECK(DeserializeData(SerializeData(data), restored, error));
+    CHECK(restored.settings.language == UiLanguage::English);
+    CHECK_EQ_STR(restored.reminders[0].title, r.title);
+    CHECK_EQ_STR(restored.reminders[0].note, r.note);
+    CHECK(DeserializeData("{\"settings\":{}}", restored, error));
+    CHECK(restored.settings.language == UiLanguage::Chinese);
+    CHECK(DeserializeData("{\"settings\":{\"language\":\"invalid\"}}", restored, error));
+    CHECK(restored.settings.language == UiLanguage::Chinese);
+    CHECK(DeserializeData("{\"settings\":{\"language\":42}}", restored, error));
+    CHECK(restored.settings.language == UiLanguage::Chinese);
+    {
+        i18n::ScopedLanguage lang(UiLanguage::English);
+        CHECK_EQ_STR(WeekdayLabel(1), L"Mon");
+        CHECK_EQ_STR(WeekdayLabel(6), L"Sat");
+        CHECK_EQ_STR(MonthLabel(12), L"Dec");
+        CHECK_EQ_STR(RepeatLabel(Repeat::Weekdays), L"Weekdays");
+        CHECK_EQ_STR(LeadLabel(15), L"15 min early");
+        CHECK_EQ_STR(LeadLabel(1440), L"1d early");
+        CHECK_EQ_STR(HumanDuration(3900), L"1h 5 min");
+        CHECK_EQ_STR(HumanCountdown(1000, 1000), L"Due now");
+        CHECK_EQ_STR(HumanCountdown(1000, 1120), L"Late 2 min");
+        const int64_t now = LocalEpoch(2026, 12, 19, 20, 0);
+        CHECK_EQ_STR(FormatDateText(LocalEpoch(2026, 12, 20, 9, 5), now), L"Tomorrow 09:05");
+        CHECK_EQ_STR(FormatDateText(LocalEpoch(2026, 12, 25, 9, 5), now), L"Dec 25 Fri 09:05");
+        CHECK_EQ_STR(FormatDateText(LocalEpoch(2027, 1, 3, 9, 5), now), L"2027-01-03 Sun 09:05");
+        CHECK_EQ_STR(FormatFullDateTime(LocalEpoch(2026, 12, 21, 9, 5)), L"2026-12-21 Mon 09:05");
+        CHECK_EQ_STR(FormatShortDateTime(LocalEpoch(2026, 12, 21, 9, 5)), L"Dec 21 09:05");
+        CHECK_EQ_STR(RepeatKey(Repeat::Weekly), L"weekly");
+    }
+    CHECK_EQ_STR(WeekdayLabel(1), L"周一");
+}
+
 static void TestRecurrence() {
     Reminder daily;
     daily.due = LocalEpoch(2026, 12, 19, 9, 0);
@@ -333,6 +429,8 @@ static void TestStorage() {
 int main() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     TestTimeBasics();
+    TestQuickEntry();
+    TestLanguage();
     TestRecurrence();
     TestStorage();
     CoUninitialize();

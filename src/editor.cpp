@@ -19,8 +19,12 @@ enum EditorControlId : int {
     IDC_NOTE_EDIT = 2002,
     IDC_DATE_PICKER = 2003,
     IDC_TIME_PICKER = 2004,
-    IDC_UNDATED_CHECK = 2005
+    IDC_UNDATED_CHECK = 2005,
+    IDC_QUICK_EDIT = 2006
 };
+
+constexpr UINT WM_EDITOR_ENGLISH_CALENDAR = WM_APP + 30;
+constexpr UINT WM_EDITOR_QUICK_PARSE = WM_APP + 31;
 
 enum EditorHover : int {
     EH_NONE = 0,
@@ -30,7 +34,8 @@ enum EditorHover : int {
     EH_CANCEL = 4,
     EH_DATE = 5,
     EH_TIME_UP = 6,
-    EH_TIME_DOWN = 7
+    EH_TIME_DOWN = 7,
+    EH_QUICK = 8
 };
 
 struct EditorInit {
@@ -52,6 +57,7 @@ struct EditorState {
     bool tracking = false;
 
     HWND titleEdit = nullptr;
+    HWND quickEdit = nullptr;
     HWND noteEdit = nullptr;
     HWND datePicker = nullptr;
     HWND timePicker = nullptr;
@@ -61,6 +67,11 @@ struct EditorState {
     HBRUSH fieldBrush = nullptr;
     HBRUSH backgroundBrush = nullptr;
     bool themedDate = false, themedTime = false;
+    bool calendarOpen = false;
+    bool quickAttempted = false;
+    bool quickPending = false;
+    bool quickComposing = false;
+    model::QuickParseResult quickResult = model::QuickParseResult::Unrecognized;
 
     bool previewValid = false;
     std::wstring previewError;
@@ -77,6 +88,8 @@ struct EditorLayout {
     float pad = 0.0f;
 
     RectF titleField;
+    RectF quickField;
+    RectF quickBtn;
     RectF undatedCheck;
     RectF dateField;
     RectF timeField;
@@ -104,25 +117,29 @@ EditorLayout BuildEditorLayout(HWND hwnd, const EditorState* st) {
     lo.pad = 30.0f * S;
     const float contentW = lo.W - lo.pad * 2.0f;
     const float right = lo.W - lo.pad;
-    (void)st;
+    const float extra = st && st->isNew ? 80.0f * S : 0.0f;
+    if (extra) {
+        lo.quickField = RectF(lo.pad, 100.0f * S, contentW - 112.0f * S, 42.0f * S);
+        lo.quickBtn = RectF(lo.quickField.GetRight() + 10.0f * S, lo.quickField.Y, 102.0f * S, 42.0f * S);
+    }
 
-    lo.titleField = RectF(lo.pad, 113.0f * S, contentW, 42.0f * S);
+    lo.titleField = RectF(lo.pad, 113.0f * S + extra, contentW, 42.0f * S);
 
     const float dateW = 246.0f * S;
     const float timeW = 142.0f * S;
-    lo.dateField = RectF(lo.pad, 194.0f * S, dateW, 42.0f * S);
-    lo.timeField = RectF(lo.pad + dateW + 16.0f * S, 194.0f * S, timeW, 42.0f * S);
+    lo.dateField = RectF(lo.pad, 194.0f * S + extra, dateW, 42.0f * S);
+    lo.timeField = RectF(lo.pad + dateW + 16.0f * S, 194.0f * S + extra, timeW, 42.0f * S);
     lo.undatedCheck = RectF(lo.pad + 118.0f * S, lo.dateField.Y - 28.0f * S, 104.0f * S, 26.0f * S);
 
     const float halfW = (contentW - 14.0f * S) * 0.5f;
-    lo.repeatField = RectF(lo.pad, 275.0f * S, halfW, 42.0f * S);
-    lo.leadField = RectF(lo.repeatField.X + lo.repeatField.Width + 14.0f * S, 275.0f * S, halfW, 42.0f * S);
+    lo.repeatField = RectF(lo.pad, 275.0f * S + extra, halfW, 42.0f * S);
+    lo.leadField = RectF(lo.repeatField.X + lo.repeatField.Width + 14.0f * S, 275.0f * S + extra, halfW, 42.0f * S);
 
-    lo.noteField = RectF(lo.pad, 356.0f * S, contentW, 84.0f * S);
-    lo.previewBox = RectF(lo.pad, 454.0f * S, contentW, 58.0f * S);
+    lo.noteField = RectF(lo.pad, 356.0f * S + extra, contentW, 84.0f * S);
+    lo.previewBox = RectF(lo.pad, 454.0f * S + extra, contentW, 58.0f * S);
 
-    lo.saveBtn = RectF(right - 136.0f * S, 540.0f * S, 136.0f * S, 42.0f * S);
-    lo.cancelBtn = RectF(lo.saveBtn.X - 12.0f * S - 92.0f * S, 540.0f * S, 92.0f * S, 42.0f * S);
+    lo.saveBtn = RectF(right - 136.0f * S, 540.0f * S + extra, 136.0f * S, 42.0f * S);
+    lo.cancelBtn = RectF(lo.saveBtn.X - 12.0f * S - 92.0f * S, 540.0f * S + extra, 92.0f * S, 42.0f * S);
     return lo;
 }
 
@@ -136,6 +153,7 @@ void UpdateFonts(HWND hwnd, EditorState* st) {
     st->fontInput = ui::CreateUiFont(std::max(12, static_cast<int>(std::lround(14.5f * S))));
     st->fontPicker = ui::CreateUiFont(std::max(12, static_cast<int>(std::lround(13.5f * S))));
     if (st->titleEdit) ui::SetControlFont(st->titleEdit, st->fontInput);
+    if (st->quickEdit) ui::SetControlFont(st->quickEdit, st->fontInput);
     if (st->noteEdit) ui::SetControlFont(st->noteEdit, st->fontInput);
     if (st->datePicker) {
         ui::SetControlFont(st->datePicker, st->fontPicker);
@@ -203,6 +221,12 @@ void LayoutChildren(HWND hwnd, EditorState* st) {
     const int titleY = static_cast<int>(lo.titleField.Y + (lo.titleField.Height - titleH) * 0.5f);
     const int titleW = static_cast<int>(lo.titleField.Width - 24.0f * S);
     if (st->titleEdit) SetWindowPos(st->titleEdit, nullptr, titleX, titleY, titleW, titleH, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (st->quickEdit) {
+        const RectF& r = lo.quickField;
+        SetWindowPos(st->quickEdit, nullptr, static_cast<int>(r.X + 12 * S),
+                     static_cast<int>(r.Y + (r.Height - titleH) / 2),
+                     static_cast<int>(r.Width - 24 * S), titleH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 
     if (st->noteEdit) {
         SetWindowPos(st->noteEdit, nullptr,
@@ -292,7 +316,7 @@ void UpdatePreview(EditorState* st) {
     int64_t due = 0;
     if (!ReadEditorDate(st, due)) {
         st->previewValid = false;
-        st->previewError = L"请选择有效的目标日期和时间。";
+        st->previewError = i18n::Tr(L"请选择有效的目标日期和时间。", L"Select a valid date and time.");
         return;
     }
     Reminder temp;
@@ -307,14 +331,14 @@ void UpdatePreview(EditorState* st) {
     if (temp.repeat == Repeat::None) {
         if (due <= now) {
             st->previewValid = false;
-            st->previewError = L"目标时间需要晚于当前时间，请调整后再保存。";
+            st->previewError = i18n::Tr(L"目标时间需要晚于当前时间，请调整后再保存。", L"Choose a future date and time.");
             return;
         }
         st->previewValid = true;
     } else {
         if (!model::NormalizeFutureDue(temp, now)) {
             st->previewValid = false;
-            st->previewError = L"无法计算下一次提醒时间，请调整日期。";
+            st->previewError = i18n::Tr(L"无法计算下一次提醒时间，请调整日期。", L"Cannot find the next reminder. Change the date.");
             return;
         }
         st->previewDue = temp.due;
@@ -331,12 +355,25 @@ LRESULT CALLBACK ChildKeySubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     (void)idSubclass;
     HWND editor = reinterpret_cast<HWND>(refData);
     switch (msg) {
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+            if (GetDlgCtrlID(hwnd) == IDC_QUICK_EDIT) {
+                if (auto* est = StateOf(editor)) est->quickComposing = msg == WM_IME_STARTCOMPOSITION;
+            }
+            break;
+        case WM_SYSKEYDOWN:
         case WM_KEYDOWN: {
+            if (i18n::English() && GetDlgCtrlID(hwnd) == IDC_DATE_PICKER &&
+                ((msg == WM_KEYDOWN && wParam == VK_F4) || (msg == WM_SYSKEYDOWN && wParam == VK_DOWN))) {
+                PostMessageW(editor, WM_EDITOR_ENGLISH_CALENDAR, 0, 0);
+                return 0;
+            }
+            if (msg == WM_SYSKEYDOWN) break;
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             if (wParam == VK_TAB) {
                 EditorState* est = StateOf(editor);
                 if (est) {
-                    HWND order[] = {est->titleEdit, est->undatedCheck, est->datePicker, est->timePicker, est->noteEdit};
+                    HWND order[] = {est->quickEdit, est->titleEdit, est->undatedCheck, est->datePicker, est->timePicker, est->noteEdit};
                     constexpr int count = sizeof(order) / sizeof(order[0]);
                     int cur = -1;
                     for (int i = 0; i < count; ++i) {
@@ -358,6 +395,11 @@ LRESULT CALLBACK ChildKeySubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 return 0;
             }
             if (wParam == VK_RETURN) {
+                if (GetDlgCtrlID(hwnd) == IDC_QUICK_EDIT && !ctrl) {
+                    if (auto* est = StateOf(editor); est && est->quickComposing) break;
+                    PostMessageW(editor, WM_EDITOR_QUICK_PARSE, 0, 0);
+                    return 0;
+                }
                 const bool isNote = (GetDlgCtrlID(hwnd) == IDC_NOTE_EDIT);
                 if (!isNote || ctrl) {
                     PostMessageW(editor, WM_APP_EDITOR_SAVE, 0, 0);
@@ -384,9 +426,8 @@ void OpenRepeatMenu(HWND hwnd, EditorState* st, const EditorLayout& lo) {
     if (!st) return;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    static const wchar_t* kLabels[] = {L"不重复", L"每天", L"工作日", L"每周", L"每月"};
     for (int i = 0; i < 5; ++i) {
-        AppendMenuW(menu, MF_STRING | (st->repeatIndex == i ? MF_CHECKED : 0), static_cast<UINT_PTR>(i + 1), kLabels[i]);
+        AppendMenuW(menu, MF_STRING | (st->repeatIndex == i ? MF_CHECKED : 0), static_cast<UINT_PTR>(i + 1), model::RepeatLabel(static_cast<Repeat>(i)).c_str());
     }
     POINT pt{static_cast<LONG>(lo.repeatField.X + 12.0f * lo.S),
              static_cast<LONG>(lo.repeatField.Y + lo.repeatField.Height - 2.0f * lo.S)};
@@ -427,6 +468,7 @@ void OpenLeadMenu(HWND hwnd, EditorState* st, const EditorLayout& lo) {
 }
 
 int EditorHit(const EditorLayout& lo, POINT pt, bool undated) {
+    if (lo.quickBtn.Width > 0 && ui::HitF(lo.quickBtn, pt)) return EH_QUICK;
     if (!undated) {
         if (ui::HitF(lo.dateField, pt) && pt.x >= lo.dateField.GetRight() - 35 * lo.S) return EH_DATE;
         if (ui::HitF(lo.timeField, pt) && pt.x >= lo.timeField.GetRight() - 35 * lo.S)
@@ -459,22 +501,48 @@ void PaintEditor(HWND hwnd, HDC targetDc, EditorState* st) {
         ui::FillRect(g, ui::kBg, RectF(0, 0, W, H));
 
         // Header
-        ui::DrawTextAt(g, st->isNew ? L"新建提醒" : L"编辑提醒", lo.pad, 19.0f * S, 430.0f * S, 35.0f * S,
+        ui::DrawTextAt(g, st->isNew ? i18n::Tr(L"新建提醒", L"New reminder") : i18n::Tr(L"编辑提醒", L"Edit reminder"), lo.pad, 19.0f * S, 430.0f * S, 35.0f * S,
                        24.0f * S, ui::TSBold, ui::kInk);
-        ui::DrawTextAt(g, L"设置提醒时间，或勾选未定日期记录待办。", lo.pad, 55.0f * S, 520.0f * S, 22.0f * S,
+        ui::DrawTextAt(g, i18n::Tr(L"设置提醒时间，或勾选未定日期记录待办。", L"Set a reminder time, or select No date for a to-do."), lo.pad, 55.0f * S, 520.0f * S, 22.0f * S,
                        12.5f * S, ui::TSRegular, ui::kMuted);
-        ui::DrawTextAt(g, L"Ctrl+Enter 保存 · Esc 取消", W - lo.pad - 240.0f * S, 31.0f * S, 240.0f * S, 24.0f * S,
+        ui::DrawTextAt(g, i18n::Tr(L"Ctrl+Enter 保存 · Esc 取消", L"Ctrl+Enter Save · Esc Cancel"), W - lo.pad - 240.0f * S, 31.0f * S, 240.0f * S, 24.0f * S,
                        11.0f * S, ui::TSRegular, ui::kFaint, StringAlignmentFar);
 
         auto label = [&](const wchar_t* text, const RectF& field) {
             ui::DrawTextAt(g, text, field.X, field.Y - 23 * S, field.Width, 20 * S,
                            13.0f * S, ui::TSBold, ui::kInkSoft);
         };
-        label(L"提醒事项", lo.titleField);
-        label(L"目标日期与时间", lo.dateField);
-        label(L"重复", lo.repeatField);
-        label(L"提前提醒", lo.leadField);
-        label(L"备注（可选）", lo.noteField);
+        if (st->isNew) {
+            label(i18n::Tr(L"一句话添加提醒", L"Quick entry"), lo.quickField);
+            DrawEditorField(g, lo.quickField, S, false, focus == st->quickEdit);
+            ui::FillRoundRect(g, st->hover == EH_QUICK ? ui::kAccentSoftHover : ui::kAccentSoft, lo.quickBtn, 10 * S);
+            ui::StrokeInsetRoundRect(g, ui::kBorderStrong, lo.quickBtn, 10 * S);
+            ui::DrawText(g, i18n::Tr(L"识别", L"Fill fields"), lo.quickBtn, 13 * S, ui::TSBold, ui::kAccentDark, StringAlignmentCenter);
+            if (st->quickAttempted) {
+                const wchar_t* message = L"";
+                COLORREF color = ui::kMuted;
+                switch (st->quickResult) {
+                    case model::QuickParseResult::Ok:
+                        message = i18n::Tr(L"已填入下方表单，请确认后保存。", L"Fields filled. Review them before saving.");
+                        color = ui::kAccentDark; break;
+                    case model::QuickParseResult::PastTime:
+                        message = i18n::Tr(L"时间已经过去，请输入未来的日期和时间。", L"That time has passed. Enter a future date and time.");
+                        color = ui::kDanger; break;
+                    case model::QuickParseResult::InvalidTitle:
+                        message = i18n::Tr(L"请填写有效的事项名称（最多100字）。", L"Enter a valid reminder title (up to 100 characters).");
+                        color = ui::kDanger; break;
+                    default:
+                        message = i18n::Tr(L"未能识别，请检查日期、时间及事项，或清空此栏后手动填写。", L"Could not parse. Edit the sentence, or clear it to enter details manually.");
+                        color = ui::kDanger; break;
+                }
+                ui::DrawTextAt(g, message, lo.pad, 144 * S, W - 2 * lo.pad, 22 * S, 11.5f * S, ui::TSRegular, color);
+            }
+        }
+        label(i18n::Tr(L"提醒事项", L"Reminder"), lo.titleField);
+        label(i18n::Tr(L"目标日期与时间", L"Due date/time"), lo.dateField);
+        label(i18n::Tr(L"重复", L"Repeat"), lo.repeatField);
+        label(i18n::Tr(L"提前提醒", L"Remind before"), lo.leadField);
+        label(i18n::Tr(L"备注（可选）", L"Notes (optional)"), lo.noteField);
 
         // 标题输入框
         DrawEditorField(g, lo.titleField, S, false, focus == st->titleEdit);
@@ -524,7 +592,9 @@ void PaintEditor(HWND hwnd, HDC targetDc, EditorState* st) {
             ui::DrawChevronDown(g, RectF(r.X + r.Width - 30.0f * S, r.Y + 10.0f * S, 15.0f * S, 22.0f * S),
                                 hovered ? ui::kAccentDark : ui::kMuted, std::max(1.5f, 1.6f * S));
         };
-        dropdown(lo.repeatField, model::RepeatLabel(static_cast<Repeat>(std::clamp(st->repeatIndex, 0, 4))),
+        int64_t selectedDue = 0;
+        ReadEditorDate(st, selectedDue);
+        dropdown(lo.repeatField, model::ScheduledRepeatLabel(static_cast<Repeat>(std::clamp(st->repeatIndex, 0, 4)), selectedDue),
                  st->hover == EH_REPEAT);
         dropdown(lo.leadField, model::LeadOptionLabel(st->leadMinutes), st->hover == EH_LEAD);
 
@@ -545,27 +615,30 @@ void PaintEditor(HWND hwnd, HDC targetDc, EditorState* st) {
             const float tx = icon.X + iconSize + 12.0f * S;
             const float tw = lo.previewBox.X + lo.previewBox.Width - tx - 14.0f * S;
             if (st->undated) {
-                ui::DrawTextAt(g, L"待办事项 · 未定日期", tx, lo.previewBox.Y + 8.0f * S, tw, 24.0f * S,
+                ui::DrawTextAt(g, i18n::Tr(L"待办事项 · 未定日期", L"To-do · No date"), tx, lo.previewBox.Y + 8.0f * S, tw, 24.0f * S,
                                13.5f * S, ui::TSBold, ui::kAccentDark);
-                ui::DrawTextAt(g, L"在桌面挂件和提醒管理中查看。此事项不会弹出提醒。",
+                ui::DrawTextAt(g, i18n::Tr(L"在桌面挂件和提醒管理中查看。此事项不会弹出提醒。", L"View in widget or manager. No pop-up for this item."),
                                tx, lo.previewBox.Y + 31.0f * S, tw, 20.0f * S, 11.5f * S, ui::TSRegular, ui::kAccentDark);
             } else if (!st->previewValid) {
-                ui::DrawTextAt(g, st->previewError.empty() ? L"请检查目标时间。" : st->previewError,
+                ui::DrawTextAt(g, st->previewError.empty() ? i18n::Tr(L"请检查目标时间。", L"Check the due time.") : st->previewError,
                                tx, lo.previewBox.Y + 9.0f * S, tw, 24.0f * S, 13.5f * S, ui::TSBold, ui::kDanger);
-                ui::DrawTextAt(g, L"修改日期、时间或提前量后，这里会显示实际提醒时间。",
+                ui::DrawTextAt(g, i18n::Tr(L"修改日期、时间或提前量后，这里会显示实际提醒时间。", L"Change date, time or lead time to preview the reminder."),
                                tx, lo.previewBox.Y + 32.0f * S, tw, 19.0f * S, 11.5f * S, ui::TSRegular, ui::kDanger);
             } else {
-                const std::wstring line1 = L"将在 " + model::FormatFullDateTime(st->previewDue) +
-                                           (st->previewLead == 0 ? L" 准时提醒" : L" 提醒");
+                const std::wstring line1 = i18n::English()
+                    ? L"Due " + model::FormatFullDateTime(st->previewDue)
+                    : L"将在 " + model::FormatFullDateTime(st->previewDue) +
+                      (st->previewLead == 0 ? L" 准时提醒" : L" 提醒");
                 ui::DrawTextAt(g, line1, tx, lo.previewBox.Y + 8.0f * S, tw, 24.0f * S,
                                13.5f * S, ui::TSBold, ui::kAccentDark);
 
                 const int64_t trigger = st->previewDue - static_cast<int64_t>(st->previewLead) * 60;
                 std::wstring line2;
-                if (st->previewRepeat != 0) line2 += model::RepeatLabel(static_cast<Repeat>(st->previewRepeat)) + L" · ";
-                line2 += (st->previewLead == 0 ? std::wstring(L"到点") : model::LeadLabel(st->previewLead)) + L"提醒";
+                if (st->previewRepeat != 0) line2 += model::ScheduledRepeatLabel(static_cast<Repeat>(st->previewRepeat), st->previewDue) + L" · ";
+                line2 += i18n::English() ? model::LeadLabel(st->previewLead)
+                    : (st->previewLead == 0 ? std::wstring(L"到点") : model::LeadLabel(st->previewLead)) + L"提醒";
                 line2 += L" · " + model::HumanCountdown(st->previewDue, now);
-                if (now >= trigger) line2 += L" · 保存后立即提醒";
+                if (now >= trigger) line2 += i18n::Tr(L" · 保存后立即提醒", L" · Alerts on save");
                 ui::DrawTextAt(g, line2, tx, lo.previewBox.Y + 31.0f * S, tw, 20.0f * S,
                                11.5f * S, ui::TSRegular, ui::kAccentDark, StringAlignmentNear, false, 225);
             }
@@ -576,12 +649,12 @@ void PaintEditor(HWND hwnd, HDC targetDc, EditorState* st) {
             const bool hovered = st->hover == EH_CANCEL;
             if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, lo.cancelBtn, 21.0f * S);
             ui::StrokeInsetRoundRect(g, ui::kBorderStrong, lo.cancelBtn, 21.0f * S);
-            ui::DrawText(g, L"取消", lo.cancelBtn, 13.0f * S, ui::TSBold,
+            ui::DrawText(g, i18n::Tr(L"取消", L"Cancel"), lo.cancelBtn, 13.0f * S, ui::TSBold,
                          hovered ? ui::kInk : ui::kInkSoft, StringAlignmentCenter);
 
             const bool hoveredSave = st->hover == EH_SAVE;
             ui::FillRoundRect(g, hoveredSave ? RGB(190, 78, 43) : ui::kAccent, lo.saveBtn, 21.0f * S);
-            ui::DrawText(g, L"保存提醒", lo.saveBtn, 13.0f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
+            ui::DrawText(g, i18n::Tr(L"保存提醒", L"Save reminder"), lo.saveBtn, 13.0f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
         }
     });
 }
@@ -589,18 +662,42 @@ void PaintEditor(HWND hwnd, HDC targetDc, EditorState* st) {
 void TryCancel(HWND hwnd, EditorState* st) {
     if (!g_app) return;
     if (st && st->dirty) {
-        const int result = ui::ShowMessage(hwnd, L"放弃尚未保存的修改？", kAppName,
+        const int result = ui::ShowMessage(hwnd, i18n::Tr(L"放弃尚未保存的修改？", L"Discard unsaved changes?"), kAppName,
                                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
         if (result != IDYES) return;
     }
     g_app->CloseEditor();
 }
 
+void FillEditor(HWND hwnd, EditorState* st, const Reminder& value);
+
+void ApplyQuickEntry(HWND hwnd, EditorState* st) {
+    if (!st || !st->quickEdit || !g_app) return;
+    Reminder draft;
+    st->quickResult = model::ParseQuickReminder(ReadControlText(st->quickEdit), g_app->Now(), draft);
+    st->quickAttempted = true;
+    if (st->quickResult == model::QuickParseResult::Ok) {
+        draft.note = ReadControlText(st->noteEdit);
+        FillEditor(hwnd, st, draft);
+        st->quickPending = false;
+        st->dirty = true;
+        SetFocus(st->titleEdit);
+    } else {
+        SetFocus(st->quickEdit);
+    }
+    InvalidateEditor(hwnd);
+}
+
 void TrySave(HWND hwnd, EditorState* st) {
     if (!g_app || !st) return;
+    // An unparsed sentence must never silently save a previous draft.
+    if (st->quickEdit && st->quickPending) {
+        ApplyQuickEntry(hwnd, st);
+        return;
+    }
     const std::wstring title = model::Trim(ReadControlText(st->titleEdit));
     if (title.empty()) {
-        ui::ShowMessage(hwnd, L"请先填写提醒事项。", L"还差一步", MB_OK | MB_ICONINFORMATION);
+        ui::ShowMessage(hwnd, i18n::Tr(L"请先填写提醒事项。", L"Enter a reminder title first."), i18n::Tr(L"还差一步", L"Title required"), MB_OK | MB_ICONINFORMATION);
         SetFocus(st->titleEdit);
         return;
     }
@@ -610,7 +707,7 @@ void TrySave(HWND hwnd, EditorState* st) {
     draft.undated = st->undated;
     if (!draft.undated) {
         if (!ReadEditorDate(st, draft.due)) {
-            ui::ShowMessage(hwnd, L"请选择有效的目标日期和时间。", L"日期或时间无效", MB_OK | MB_ICONINFORMATION);
+            ui::ShowMessage(hwnd, i18n::Tr(L"请选择有效的目标日期和时间。", L"Select a valid date and time."), i18n::Tr(L"日期或时间无效", L"Invalid date or time"), MB_OK | MB_ICONINFORMATION);
             SetFocus(st->datePicker);
             return;
         }
@@ -619,20 +716,20 @@ void TrySave(HWND hwnd, EditorState* st) {
         const int64_t now = g_app->Now();
         if (draft.repeat == Repeat::None) {
             if (draft.due <= now) {
-                ui::ShowMessage(hwnd, L"目标时间需要晚于现在。\n请调整日期或时间。", L"时间还没到未来",
+                ui::ShowMessage(hwnd, i18n::Tr(L"目标时间需要晚于现在。\n请调整日期或时间。", L"The due time must be in the future.\nChange the date or time."), i18n::Tr(L"时间还没到未来", L"Invalid due time"),
                                 MB_OK | MB_ICONINFORMATION);
                 SetFocus(st->datePicker);
                 return;
             }
         } else if (!model::NormalizeFutureDue(draft, now)) {
-            ui::ShowMessage(hwnd, L"无法计算下一次提醒时间，请调整日期。", L"日期无效", MB_OK | MB_ICONINFORMATION);
+            ui::ShowMessage(hwnd, i18n::Tr(L"无法计算下一次提醒时间，请调整日期。", L"Cannot find the next reminder. Change the date."), i18n::Tr(L"日期无效", L"Invalid date"), MB_OK | MB_ICONINFORMATION);
             SetFocus(st->datePicker);
             return;
         }
     }
 
     if (!g_app->UpsertReminder(st->editId, draft)) {
-        ui::ShowMessage(hwnd, L"保存失败，请检查填写内容。", L"无法保存提醒", MB_OK | MB_ICONWARNING);
+        ui::ShowMessage(hwnd, i18n::Tr(L"保存失败，请检查填写内容。", L"Save failed. Check the entered details."), i18n::Tr(L"无法保存提醒", L"Cannot save reminder"), MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -673,6 +770,16 @@ void FillEditor(HWND hwnd, EditorState* st, const Reminder& value) {
 bool CreateEditorControls(HWND hwnd, EditorState* st) {
     if (!g_app || !st) return false;
     HINSTANCE inst = g_app->hInst;
+    if (st->isNew) {
+        st->quickEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                        0, 0, 10, 10, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUICK_EDIT)),
+                                        inst, nullptr);
+        if (!st->quickEdit) return false;
+        SendMessageW(st->quickEdit, EM_SETLIMITTEXT, 300, 0);
+        SendMessageW(st->quickEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(i18n::Tr(
+            L"例如：明天提醒我十点交作业", L"e.g. Remind me to submit homework tomorrow at 10 am")));
+        SetWindowSubclass(st->quickEdit, ChildKeySubclass, 6, reinterpret_cast<DWORD_PTR>(hwnd));
+    }
     st->titleEdit = CreateWindowExW(0, L"EDIT", L"",
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                                     0, 0, 10, 10, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TITLE_EDIT)),
@@ -689,7 +796,7 @@ bool CreateEditorControls(HWND hwnd, EditorState* st) {
                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | DTS_TIMEFORMAT,
                                      0, 0, 10, 10, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TIME_PICKER)),
                                      inst, nullptr);
-    st->undatedCheck = CreateWindowExW(0, L"BUTTON", L"未定日期",
+    st->undatedCheck = CreateWindowExW(0, L"BUTTON", i18n::Tr(L"未定日期", L"No date"),
                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_VCENTER,
                                        0, 0, 10, 10, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_UNDATED_CHECK)),
                                        inst, nullptr);
@@ -701,7 +808,7 @@ bool CreateEditorControls(HWND hwnd, EditorState* st) {
     SendMessageW(st->titleEdit, EM_SETLIMITTEXT, 100, 0);
     SendMessageW(st->noteEdit, EM_SETLIMITTEXT, 500, 0);
     SendMessageW(st->noteEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(1, 1));
-    SendMessageW(st->titleEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"例如：提交周报"));
+    SendMessageW(st->titleEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(i18n::Tr(L"例如：提交周报", L"e.g. Submit weekly report")));
 
     DateTime_SetFormat(st->datePicker, L"yyyy-MM-dd");
     DateTime_SetFormat(st->timePicker, L"HH:mm");
@@ -791,12 +898,21 @@ LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 InvalidateEditor(hwnd);
             } else if (code == EN_CHANGE && (id == IDC_TITLE_EDIT || id == IDC_NOTE_EDIT)) {
                 if (!st->filling) st->dirty = true;
+            } else if (code == EN_CHANGE && id == IDC_QUICK_EDIT && !st->filling) {
+                st->quickPending = !model::Trim(ReadControlText(st->quickEdit)).empty();
+                st->quickAttempted = false;
+                st->dirty = true;
+                InvalidateEditor(hwnd);
             }
             return 0;
         }
         case WM_NOTIFY: {
             if (!st) break;
             auto* hdr = reinterpret_cast<NMHDR*>(lParam);
+            if (hdr && hdr->hwndFrom == st->datePicker && hdr->code == DTN_DROPDOWN && i18n::English()) {
+                PostMessageW(hwnd, WM_EDITOR_ENGLISH_CALENDAR, 0, 0);
+                return 0;
+            }
             if (hdr && hdr->code == DTN_DATETIMECHANGE) {
                 if (!st->filling) {
                     st->dirty = true;
@@ -865,6 +981,8 @@ LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 SetFocus(st->datePicker);
             } else if (!st->undated && ui::HitF(lo.timeField, pt)) {
                 SetFocus(st->timePicker);
+            } else if (hit == EH_QUICK) {
+                ApplyQuickEntry(hwnd, st);
             } else if (hit == EH_REPEAT) {
                 SetFocus(hwnd);
                 st->hover = EH_NONE;
@@ -885,6 +1003,21 @@ LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         case WM_APP_EDITOR_SAVE:
             if (st) TrySave(hwnd, st);
             return 0;
+        case WM_EDITOR_QUICK_PARSE:
+            if (st) ApplyQuickEntry(hwnd, st);
+            return 0;
+        case WM_EDITOR_ENGLISH_CALENDAR:
+            if (st && !st->undated && !st->calendarOpen && i18n::English()) {
+                st->calendarOpen = true;
+                HWND picker = st->datePicker;
+                SendMessageW(picker, DTM_CLOSEMONTHCAL, 0, 0);
+                OpenEnglishCalendar(hwnd, picker);
+                if (IsWindow(hwnd) && StateOf(hwnd) == st) {
+                    st->calendarOpen = false;
+                    if (IsWindow(picker)) SetFocus(picker);
+                }
+            }
+            return 0;
         case WM_APP_EDITOR_CANCEL:
             if (st) TryCancel(hwnd, st);
             return 0;
@@ -896,7 +1029,7 @@ LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 return 0;
             }
             if (wParam == VK_TAB) {
-                HWND next = (GetKeyState(VK_SHIFT) & 0x8000) ? st->noteEdit : st->titleEdit;
+                HWND next = (GetKeyState(VK_SHIFT) & 0x8000) ? st->noteEdit : (st->quickEdit ? st->quickEdit : st->titleEdit);
                 if (next) SetFocus(next);
                 return 0;
             }
@@ -931,12 +1064,12 @@ HWND CreateEditorWindow(EditorInit& init) {
     const int dpi = g_app->manager && IsWindow(g_app->manager) ? static_cast<int>(GetDpiForWindow(g_app->manager))
                                                                : static_cast<int>(GetDpiForSystem());
     const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    RECT rc{0, 0, MulDiv(640, dpi, 96), MulDiv(612, dpi, 96)};
+    RECT rc{0, 0, MulDiv(640, dpi, 96), MulDiv(init.isNew ? 692 : 612, dpi, 96)};
     AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi);
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
 
-    const std::wstring caption = std::wstring(init.isNew ? L"新建提醒 · " : L"编辑提醒 · ") + kAppName;
+    const std::wstring caption = std::wstring(init.isNew ? i18n::Tr(L"新建提醒 · ", L"New reminder · ") : i18n::Tr(L"编辑提醒 · ", L"Edit reminder · ")) + kAppName;
     HWND hwnd = CreateWindowExW(0, kEditorClass, caption.c_str(),
                                 style, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                                 g_app->manager, nullptr, g_app->hInst, &init);
@@ -1004,11 +1137,11 @@ bool EditorOpen(const std::wstring& editId, std::wstring& error) {
     } else {
         const Reminder* existing = g_app->Find(editId);
         if (!existing) {
-            error = L"没有找到要编辑的提醒，它可能已被删除。";
+            error = i18n::Tr(L"没有找到要编辑的提醒，它可能已被删除。", L"Reminder not found. It may have been deleted.");
             return false;
         }
         if (existing->completed) {
-            error = L"已完成的事项需要先在“已完成”中恢复，再进行编辑。";
+            error = i18n::Tr(L"已完成的事项需要先在“已完成”中恢复，再进行编辑。", L"Restore a completed item from Done before editing.");
             return false;
         }
         init.value = *existing;
@@ -1016,7 +1149,7 @@ bool EditorOpen(const std::wstring& editId, std::wstring& error) {
 
     HWND hwnd = CreateEditorWindow(init);
     if (!hwnd) {
-        error = L"无法创建提醒编辑窗口。";
+        error = i18n::Tr(L"无法创建提醒编辑窗口。", L"Could not create the reminder editor.");
         return false;
     }
 
@@ -1025,7 +1158,7 @@ bool EditorOpen(const std::wstring& editId, std::wstring& error) {
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     EditorState* st = StateOf(hwnd);
-    if (st && st->titleEdit) SetFocus(st->titleEdit);
+    if (st && st->titleEdit) SetFocus(st->quickEdit ? st->quickEdit : st->titleEdit);
     InvalidateEditor(hwnd);
     return true;
 }
@@ -1055,6 +1188,11 @@ void EditorRefreshFont() {
     const bool filling = st->filling;
     st->filling = true;
     ApplyDpi(g_app->editor, st);
+    SetWindowTextW(g_app->editor, (std::wstring(st->isNew ? i18n::Tr(L"新建提醒 · ", L"New reminder · ") : i18n::Tr(L"编辑提醒 · ", L"Edit reminder · ")) + kAppName).c_str());
+    SetWindowTextW(st->undatedCheck, i18n::Tr(L"未定日期", L"No date"));
+    SendMessageW(st->titleEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(i18n::Tr(L"例如：提交周报", L"e.g. Submit weekly report")));
+    if (st->quickEdit) SendMessageW(st->quickEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(i18n::Tr(
+        L"例如：明天提醒我十点交作业", L"e.g. Remind me to submit homework tomorrow at 10 am")));
     st->filling = filling;
     UpdatePreview(st);
     InvalidateEditor(g_app->editor);

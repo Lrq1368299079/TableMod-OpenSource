@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "i18n.h"
 
 // ---------------------------------------------------------------------------
 // TableMod · 数据模型与时间/重复规则
@@ -71,6 +72,7 @@ struct Settings {
     bool soundEnabled = true;
     bool autoStart = false;
     WidgetAppearance appearance;
+    UiLanguage language = UiLanguage::Chinese;
 };
 
 struct AppData {
@@ -125,6 +127,12 @@ int64_t NextOccurrenceAfterDue(const Reminder& reminder);
 // 若无法得到未来时间，返回 false。
 bool NormalizeFutureDue(Reminder& reminder, int64_t now);
 
+// Quick entry uses local calendar time and the existing weekly date anchor.
+// A failed parse leaves the supplied draft unchanged.
+enum class QuickParseResult { Ok, Unrecognized, InvalidTime, PastTime, InvalidTitle };
+QuickParseResult ParseQuickReminder(std::wstring_view sentence, int64_t now, Reminder& draft);
+std::wstring ScheduledRepeatLabel(Repeat repeat, int64_t due);
+
 // 完成本次后的下一次：始终跳过当前周期；若当前周期已过期，则推进到 now 之后。
 int64_t NextAfterHandling(const Reminder& reminder, int64_t now);
 
@@ -132,6 +140,7 @@ std::wstring NewId();
 
 // ---- 展示辅助 ----
 std::wstring Pad2(int value);
+std::wstring MonthLabel(int month); // Jan ... Dec in English
 std::wstring WeekdayLabel(int weekday); // 周日/周一...
 std::wstring FormatClock(int64_t epoch);                // 20:45
 std::wstring FormatDateText(int64_t epoch, int64_t now);   // 今天 20:45 / 明天 09:00 / 12月25日 周五 09:00

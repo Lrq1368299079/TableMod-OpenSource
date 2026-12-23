@@ -310,11 +310,11 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         const COLORREF color = hovered ? ui::kAccentDark : soft;
         if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, r, 15 * S);
         if (r.Width > 50 * S) {
-            const auto group = ui::CenterIconLabel(g, r, L"外观", 11.5f * S, ui::TSBold, 14 * S, 14 * S, 5 * S);
+            const auto group = ui::CenterIconLabel(g, r, i18n::Tr(L"外观", L"Style"), 11.5f * S, ui::TSBold, 14 * S, 14 * S, 5 * S);
             ui::DrawSlidersIcon(g, group.icon.X, group.icon.Y, S, color);
             r = group.text;
         }
-        ui::DrawText(g, L"外观", r, 11.5f * S, ui::TSBold, color, StringAlignmentCenter);
+        ui::DrawText(g, i18n::Tr(L"外观", L"Style"), r, 11.5f * S, ui::TSBold, color, StringAlignmentCenter);
     }
     // 置顶开关
     {
@@ -328,16 +328,16 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         } else {
             ui::StrokeInsetRoundRect(g, line, r, 15.0f * S, 1.0f, lineAlpha);
         }
-        ui::DrawText(g, L"置顶", r, 11.5f * S, ui::TSBold, on ? ui::kAccentDark : hovered ? ui::kInkSoft : soft, StringAlignmentCenter);
+        ui::DrawText(g, i18n::Tr(L"置顶", L"Pin"), r, 11.5f * S, ui::TSBold, on ? ui::kAccentDark : hovered ? ui::kInkSoft : soft, StringAlignmentCenter);
     }
     // 新建按钮
     {
         const bool hovered = hover == WH_NEW;
         const RectF r = lo.newBtn;
         ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, r, 15.0f * S);
-        const auto group = ui::CenterIconLabel(g, r, L"新建", 12.5f * S, ui::TSBold, 13 * S, 13 * S, 5 * S);
+        const auto group = ui::CenterIconLabel(g, r, i18n::Tr(L"新建", L"New"), 12.5f * S, ui::TSBold, 13 * S, 13 * S, 5 * S);
         ui::DrawPlusIcon(g, group.icon, ui::kSurface, std::max(1.6f, 1.8f * S));
-        ui::DrawText(g, L"新建", group.text, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
+        ui::DrawText(g, i18n::Tr(L"新建", L"New"), group.text, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
     }
 
     // 当前时间与日期
@@ -351,7 +351,9 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         // 将“周六”显示成更自然的“星期六”。
         std::wstring pretty = dateText;
         const size_t pos = pretty.find(L"周");
-        if (pos != std::wstring::npos) {
+        if (i18n::English()) {
+            pretty = model::MonthLabel(d.month) + L" " + std::to_wstring(d.day) + L" · " + model::WeekdayLabel(d.weekday);
+        } else if (pos != std::wstring::npos) {
             const std::wstring wd = model::WeekdayLabel(d.weekday);
             pretty = std::to_wstring(d.month) + L"月" + std::to_wstring(d.day) + L"日 · 星期" + wd.substr(1);
         }
@@ -369,13 +371,13 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
 
     // ---------------- Section header ----------------
     const bool onlyUndated = undatedCount > 0 && undatedCount == active.size();
-    const wchar_t* section = onlyUndated ? L"待办事项" : (undatedCount > 0 ? L"提醒与待办" : L"接下来的提醒");
+    const wchar_t* section = onlyUndated ? i18n::Tr(L"待办事项", L"To-do") : (undatedCount > 0 ? i18n::Tr(L"提醒与待办", L"Reminders & to-do") : i18n::Tr(L"接下来的提醒", L"Upcoming"));
     ui::DrawTextAt(g, section, lo.sectionLabel.X, lo.sectionLabel.Y, lo.sectionLabel.Width, lo.sectionLabel.Height,
                    12.5f * S, ui::TSBold, soft);
     if (!lo.empty) {
         const std::wstring right = overdueCount > 0
-            ? std::to_wstring(overdueCount) + L" 条已逾期"
-            : std::to_wstring(active.size()) + (onlyUndated ? L" 条待办" : (undatedCount > 0 ? L" 条待处理" : L" 条待提醒"));
+            ? std::to_wstring(overdueCount) + i18n::Tr(L" 条已逾期", L" overdue")
+            : std::to_wstring(active.size()) + (onlyUndated ? i18n::Tr(L" 条待办", active.size() == 1 ? L" to-do" : L" to-dos") : (undatedCount > 0 ? i18n::Tr(L" 条待处理", L" pending") : i18n::Tr(L" 条待提醒", active.size() == 1 ? L" reminder" : L" reminders")));
         ui::DrawTextAt(g, right, lo.sectionRight.X, lo.sectionRight.Y, lo.sectionRight.Width, lo.sectionRight.Height,
                        11.5f * S, ui::TSRegular, overdueCount > 0 ? overdueInk : muted, StringAlignmentFar);
     }
@@ -392,14 +394,14 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
             ui::FillRoundRect(g, ui::kAccentSoft, RectF(cx, cy, 40 * S, 40 * S), 20 * S);
             ui::DrawClockIcon(g, RectF(cx + 10 * S, cy + 10 * S, 20 * S, 20 * S), ui::kAccentDark, std::max(1.6f, 1.8f * S));
         }
-        ui::DrawTextAt(g, L"还没有提醒", lo.emptyCard.X, buttonY - 50 * S, lo.emptyCard.Width, 22 * S,
+        ui::DrawTextAt(g, i18n::Tr(L"还没有提醒", L"No reminders"), lo.emptyCard.X, buttonY - 50 * S, lo.emptyCard.Width, 22 * S,
                        15 * S, ui::TSBold, ui::kInk, StringAlignmentCenter);
-        ui::DrawTextAt(g, L"记下一件要紧事，到点我来叫你。", lo.emptyCard.X, buttonY - 27 * S, lo.emptyCard.Width, 19 * S,
+        ui::DrawTextAt(g, i18n::Tr(L"记下一件要紧事，到点我来叫你。", L"Add a reminder to stay on track."), lo.emptyCard.X, buttonY - 27 * S, lo.emptyCard.Width, 19 * S,
                        12 * S, ui::TSRegular, ui::kMuted, StringAlignmentCenter);
 
         const bool hovered = hover == WH_EMPTY_NEW;
         ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.emptyBtn, 17.0f * S);
-        ui::DrawText(g, L"新建第一条提醒", lo.emptyBtn, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
+        ui::DrawText(g, i18n::Tr(L"新建第一条提醒", L"Add a reminder"), lo.emptyBtn, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
         return;
     }
 
@@ -426,7 +428,7 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
 
         const RectF dateRect(textX, card.Y + 36.0f * S, textW, 22.0f * S);
         if (r->undated) {
-            ui::DrawText(g, L"未定日期", dateRect, 12.0f * S, ui::TSRegular, ui::kMuted);
+            ui::DrawText(g, i18n::Tr(L"未定日期", L"No date"), dateRect, 12.0f * S, ui::TSRegular, ui::kMuted);
             continue;
         }
 
@@ -436,7 +438,10 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         SizeF dateSize = ui::MeasureText(g, dateStr, datePx, ui::TSBold);
         if (dateSize.Width > textW) {
             // 窄窗口优先省去星期，跨年提醒仍显示年份。
-            if (dateStr.find(L'年') != std::wstring::npos) {
+            model::LocalDateTime dueDate{}, today{};
+            model::LocalFromEpoch(r->due, dueDate);
+            model::LocalFromEpoch(now, today);
+            if (dueDate.year != today.year) {
                 model::LocalDateTime d{};
                 model::LocalFromEpoch(r->due, d);
                 dateStr = std::to_wstring(d.year) + L"/" + std::to_wstring(d.month) + L"/" +
@@ -475,14 +480,14 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
     {
         const bool hovered = hover == WH_MANAGE;
         if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, lo.manageBtn, 9.0f * S);
-        const auto group = ui::CenterIconLabel(g, lo.manageBtn, L"管理全部", 12 * S, ui::TSBold, 17 * S, 15 * S, 7 * S, true);
-        ui::DrawText(g, L"管理全部", group.text, 12 * S, ui::TSBold, hovered ? ui::kAccentDark : soft, StringAlignmentCenter);
+        const auto group = ui::CenterIconLabel(g, lo.manageBtn, i18n::Tr(L"管理全部", L"Manage"), 12 * S, ui::TSBold, 17 * S, 15 * S, 7 * S, true);
+        ui::DrawText(g, i18n::Tr(L"管理全部", L"Manage"), group.text, 12 * S, ui::TSBold, hovered ? ui::kAccentDark : soft, StringAlignmentCenter);
         ui::DrawArrowRight(g, group.icon, hovered ? ui::kAccentDark : soft, std::max(1.4f, 1.6f * S));
     }
     {
         const std::wstring countText = active.size() > static_cast<size_t>(lo.visibleCount)
-            ? L"共 " + std::to_wstring(active.size()) + L" 条 · 显示最近 " + std::to_wstring(lo.visibleCount) + L" 条"
-            : L"共 " + std::to_wstring(active.size()) + L" 条";
+            ? i18n::Tr(L"共 ", L"") + std::to_wstring(active.size()) + i18n::Tr(L" 条 · 显示最近 ", L" total · Showing ") + std::to_wstring(lo.visibleCount) + i18n::Tr(L" 条", L"")
+            : i18n::Tr(L"共 ", L"") + std::to_wstring(active.size()) + i18n::Tr(L" 条", L"");
         ui::DrawTextAt(g, countText, lo.manageBtn.GetRight(), lo.manageBtn.Y, W - pad - lo.manageBtn.GetRight(), lo.manageBtn.Height,
                        11.0f * S, ui::TSRegular, muted, StringAlignmentFar);
     }

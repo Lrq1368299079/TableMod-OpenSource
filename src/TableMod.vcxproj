@@ -28,9 +28,9 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <OutDir>$(SolutionDir)dist\</OutDir>
-    <IntDir>$(SolutionDir)build\obj\$(Platform)\$(Configuration)\</IntDir>
-    <TargetName>TableMod</TargetName>
+    <OutDir>$(SolutionDir)build\staging\</OutDir>
+    <IntDir>$(SolutionDir)build\staging-obj\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>TableMod v1.4.0</TargetName>
     <GenerateManifest>true</GenerateManifest>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -61,6 +61,7 @@
   <ItemGroup>
     <ClInclude Include="app.h" />
     <ClInclude Include="model.h" />
+    <ClInclude Include="i18n.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="storage.h" />
     <ClInclude Include="ui.h" />
@@ -69,6 +70,7 @@
   <ItemGroup>
     <ClCompile Include="app.cpp" />
     <ClCompile Include="appearance.cpp" />
+    <ClCompile Include="calendar.cpp" />
     <ClCompile Include="editor.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="manager.cpp" />

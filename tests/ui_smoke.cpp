@@ -132,15 +132,16 @@ void Snap(HWND hwnd, const std::wstring& dir, const std::wstring& name) {
     // 两个标签曾从同一坐标开始绘制。检查两列的文字和左列标签后的空隙。
     if (g_app && hwnd == g_app->editor) {
         const int dpi = GetDpiForWindow(hwnd);
+        const int extra = GetDlgItem(hwnd, 2006) ? 80 : 0;
         auto hasInk = [&](int x1, int x2) {
-            for (int y = ui::Dp(dpi, 252); y < ui::Dp(dpi, 272); ++y) {
+            for (int y = ui::Dp(dpi, 252 + extra); y < ui::Dp(dpi, 272 + extra); ++y) {
                 for (int x = ui::Dp(dpi, x1); x < ui::Dp(dpi, x2); ++x) {
                     if (GetRValue(GetPixel(mem, x, y)) < 170) return true;
                 }
             }
             return false;
         };
-        Check(hasInk(30, 62) && !hasInk(67, 100) && hasInk(327, 388), "repeat and lead labels occupy separate columns");
+        Check(hasInk(30, 62) && (i18n::English() ? !hasInk(120, 200) : !hasInk(67, 100)) && hasInk(327, 388), "repeat and lead labels occupy separate columns");
     }
 
     CLSID png{};
@@ -322,7 +323,9 @@ LRESULT CALLBACK InspectMenu(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
             if (item.fType & MFT_SEPARATOR) continue;
             const auto* name = reinterpret_cast<const MSAAMENUINFO*>(item.dwItemData);
             if (!(item.fType & MFT_OWNERDRAW) || !name || name->dwMSAASignature != MSAA_MENU_SIG ||
-                !name->cchWText || (item.wID == CMD_EXIT && wcscmp(name->pszWText, L"退出 TableMod"))) break;
+                !name->cchWText || (item.wID == CMD_EXIT && wcscmp(name->pszWText, i18n::Tr(L"退出 TableMod", L"Exit TableMod")))) break;
+            if (i18n::English() && std::any_of(name->pszWText, name->pszWText + name->cchWText,
+                    [](wchar_t c) { return c >= 0x3400 && c <= 0x9fff; })) break;
             checked |= (item.fState & MFS_CHECKED) != 0;
             ++probe.count;
         }
@@ -349,14 +352,15 @@ void TestMenu(HWND owner, int x, int expected, const std::wstring* snapshotDir =
             HWND popup = WindowFromPoint(center);
             wchar_t cls[32]{};
             if (popup && GetClassNameW(popup, cls, ARRAYSIZE(cls)) && !wcscmp(cls, L"#32768")) {
-                Snap(popup, *p.snapshotDir, p.tray ? L"19_tray_menu.png" : L"18_app_menu.png");
+                Snap(popup, *p.snapshotDir, i18n::English() ? (p.tray ? L"39_en_tray_menu.png" : L"38_en_app_menu.png")
+                                                          : (p.tray ? L"19_tray_menu.png" : L"18_app_menu.png"));
             }
         }
         EndMenu();
     });
     if (x) {
         const float s = GetDpiForWindow(owner) / 96.0f;
-        ClickClient(owner, x * s, 295 * s);
+        ClickClient(owner, x * s, (295 + (GetDlgItem(owner, 2006) ? 80 : 0)) * s);
     } else if (tray) {
         g_app->TrayMessage(0, WM_RBUTTONUP);
     } else {
@@ -606,7 +610,7 @@ void TestFontAppearance(App& app, const std::wstring& dir) {
     Check(!app.appearance && app.data.settings.appearance.fontFamily == family, "save applies chosen UI font");
     Check(app.editor == editor && HasCaption(GetDlgItem(editor, 2001), L"未保存测试文字"), "live font switch preserves open editor draft");
     bool nativeFonts = true;
-    for (int id : {2001, 2002, 2003, 2004, 2005}) nativeFonts &= UsesNamedFont(GetDlgItem(editor, id), family);
+    for (int id : {2001, 2002, 2003, 2004, 2005, 2006}) nativeFonts &= UsesNamedFont(GetDlgItem(editor, id), family);
     Check(nativeFonts, "open editor text, date and time controls use selected font");
     Snap(editor, dir, L"22_font_editor.png");
     Snap(app.widget, dir, L"23_font_widget.png");
@@ -625,6 +629,171 @@ void TestFontAppearance(App& app, const std::wstring& dir) {
           "reset and save restores default font throughout open editor");
     app.CloseEditor();
     Pump(100);
+}
+
+void TestLanguage(App& app, const std::wstring& dir) {
+    const auto initial = app.data.settings.appearance;
+    const auto beforeReminders = app.data.reminders;
+    auto extent = [](HWND hwnd) {
+        RECT rc{}; GetClientRect(hwnd, &rc); return SIZE{rc.right, rc.bottom};
+    };
+    auto sameExtent = [&](HWND hwnd, SIZE size) {
+        const SIZE actual = extent(hwnd);
+        return actual.cx == size.cx && actual.cy == size.cy;
+    };
+    const SIZE widget = extent(app.widget), manager = extent(app.manager);
+    AppearanceShow();
+    HWND dlg = app.appearance;
+    const SIZE appearance = extent(dlg);
+    Check(GetDlgItem(dlg, IDC_UI_LANGUAGE) && HasCaption(GetDlgItem(dlg, IDC_UI_LANGUAGE), L"中文"),
+          "appearance language selector defaults to Chinese");
+    MenuProbe langProbe;
+    SetWindowSubclass(dlg, InspectMenu, 88, reinterpret_cast<DWORD_PTR>(&langProbe));
+    SetTimer(dlg, 88, 180, [](HWND, UINT, UINT_PTR, DWORD) { EndMenu(); });
+    SendDlgItemMessageW(dlg, IDC_UI_LANGUAGE, BM_CLICK, 0, 0);
+    KillTimer(dlg, 88);
+    RemoveWindowSubclass(dlg, InspectMenu, 88);
+    Check(langProbe.count == 2 && langProbe.checksPreserved, "language dropdown offers two languages and marks the current one");
+    SendMessageW(dlg, WM_COMMAND, CMD_LANGUAGE_EN, 0);
+    Check(HasCaption(dlg, L"Appearance · TableMod") && HasCaption(GetDlgItem(dlg, IDC_UI_LANGUAGE), L"English") &&
+          !i18n::English() && sameExtent(dlg, appearance), "English draft translates settings without resizing or changing active language");
+    Snap(dlg, dir, L"30_en_appearance.png");
+    SendDlgItemMessageW(dlg, IDCANCEL, BM_CLICK, 0, 0);
+    Check(!i18n::English() && app.data.settings.language == UiLanguage::Chinese, "cancel leaves previous language active");
+
+    std::wstring error;
+    Check(EditorOpen(L"", error), "editor opens before language switch");
+    HWND editor = app.editor;
+    if (!editor) return;
+    const SIZE editorSize = extent(editor);
+    SetDlgItemTextW(editor, 2001, L"未保存 reminder");
+    SetDlgItemTextW(editor, 2002, L"保留 note");
+    SetDlgItemTextW(editor, 2006, L"Every Friday at 8 am remind me to attend class");
+    SYSTEMTIME dateBefore{}, timeBefore{};
+    DateTime_GetSystemtime(GetDlgItem(editor, 2003), &dateBefore);
+    DateTime_GetSystemtime(GetDlgItem(editor, 2004), &timeBefore);
+    AppearanceShow();
+    dlg = app.appearance;
+    SendMessageW(dlg, WM_COMMAND, CMD_LANGUAGE_EN, 0);
+    SendDlgItemMessageW(dlg, IDOK, BM_CLICK, 0, 0);
+    Pump(80);
+    Check(i18n::English() && app.data.settings.language == UiLanguage::English && !app.appearance, "English preference applies on Save");
+    Check(app.data.settings.appearance == initial && sameExtent(app.widget, widget) && sameExtent(app.manager, manager) &&
+          sameExtent(editor, editorSize), "language-only change preserves window dimensions and appearance");
+    Check(app.editor == editor && HasCaption(editor, L"New reminder · TableMod") &&
+          HasCaption(GetDlgItem(editor, 2005), L"No date") && HasCaption(GetDlgItem(editor, 2001), L"未保存 reminder") &&
+          HasCaption(GetDlgItem(editor, 2002), L"保留 note") &&
+          HasCaption(GetDlgItem(editor, 2006), L"Every Friday at 8 am remind me to attend class"), "open editor updates UI without changing its draft or quick sentence");
+    Check(HasCaption(app.manager, L"TableMod · Reminder manager"), "open manager title updates");
+    SYSTEMTIME dateAfter{}, timeAfter{};
+    DateTime_GetSystemtime(GetDlgItem(editor, 2003), &dateAfter);
+    DateTime_GetSystemtime(GetDlgItem(editor, 2004), &timeAfter);
+    Check(dateBefore.wYear == dateAfter.wYear && dateBefore.wMonth == dateAfter.wMonth && dateBefore.wDay == dateAfter.wDay &&
+          timeBefore.wHour == timeAfter.wHour && timeBefore.wMinute == timeAfter.wMinute, "language switch retains date and time input");
+    AppData saved;
+    Check(LoadData(app.statePath, saved, error) == LoadOutcome::Ok && saved.settings.language == UiLanguage::English,
+          "English language is saved to state");
+    bool unchanged = saved.reminders.size() == beforeReminders.size();
+    for (size_t i = 0; unchanged && i < beforeReminders.size(); ++i) {
+        const auto& a = beforeReminders[i]; const auto& b = saved.reminders[i];
+        unchanged = a.id == b.id && a.title == b.title && a.note == b.note && a.due == b.due && a.repeat == b.repeat;
+    }
+    Check(unchanged, "language change does not rewrite reminder content or scheduling");
+    Snap(app.widget, dir, L"31_en_widget.png");
+    Snap(app.manager, dir, L"32_en_manager.png");
+    Snap(editor, dir, L"33_en_editor.png");
+    app.data.settings.appearance.width = 320;
+    WidgetRefresh(false);
+    Snap(app.widget, dir, L"37_en_widget_compact.png");
+    app.data.settings.appearance = initial;
+    WidgetRefresh(false);
+    TestMenu(editor, 105, 5);
+    TestMenu(editor, 405, static_cast<int>(model::LeadOptions().size()));
+    SetPropW(editor, L"Test.LanguageSnapshots", const_cast<wchar_t*>(dir.c_str()));
+    SetTimer(editor, 96, 180, [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
+        HWND calendar = GetWindow(hwnd, GW_ENABLEDPOPUP);
+        if (!calendar || calendar == hwnd || !GetDlgItem(calendar, 3105)) return;
+        KillTimer(hwnd, id);
+        Check(HasCaption(GetDlgItem(calendar, 3121), L"Mon") && HasCaption(GetDlgItem(calendar, 3106), L"Today"),
+              "English date calendar uses English weekdays independently of OS language");
+        Snap(calendar, static_cast<const wchar_t*>(GetPropW(hwnd, L"Test.LanguageSnapshots")), L"34_en_calendar.png");
+        SendMessageW(calendar, WM_COMMAND, 3103, 0); // next month
+        for (int i = 0; i < 42; ++i) {
+            HWND day = GetDlgItem(calendar, 3200+i);
+            if (day && IsWindowEnabled(day) && IsWindowVisible(day)) {
+                SendMessageW(calendar, WM_COMMAND, 3200+i, 0);
+                break;
+            }
+        }
+    });
+    SendMessageW(GetDlgItem(editor, 2003), WM_KEYDOWN, VK_F4, 0);
+    Pump(350);
+    KillTimer(editor, 96);
+    RemovePropW(editor, L"Test.LanguageSnapshots");
+    DateTime_GetSystemtime(GetDlgItem(editor, 2003), &dateAfter);
+    Check(dateAfter.wDay == 1 && dateAfter.wMonth == dateBefore.wMonth % 12 + 1 &&
+          dateAfter.wYear == dateBefore.wYear + (dateBefore.wMonth == 12), "English calendar can navigate and select a date");
+    SendDlgItemMessageW(editor, 2005, BM_CLICK, 0, 0);
+    Snap(editor, dir, L"35_en_editor_undated.png");
+    SetFocus(GetDlgItem(editor, 2006));
+    SendDlgItemMessageW(editor, 2006, WM_KEYDOWN, VK_RETURN, 0);
+    Pump(100);
+    SYSTEMTIME quickDate{}, quickTime{};
+    Check(HasCaption(GetDlgItem(editor, 2001), L"attend class") &&
+          HasCaption(GetDlgItem(editor, 2002), L"保留 note") &&
+          SendDlgItemMessageW(editor, 2005, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
+          DateTime_GetSystemtime(GetDlgItem(editor, 2003), &quickDate) == GDT_VALID &&
+          DateTime_GetSystemtime(GetDlgItem(editor, 2004), &quickTime) == GDT_VALID &&
+          quickDate.wDayOfWeek == 5 && quickTime.wHour == 8 && quickTime.wMinute == 0,
+          "English quick entry via Enter fills next Friday 08:00, keeps note and enables date");
+    Snap(editor, dir, L"42_en_quick_weekly.png");
+    app.CloseEditor();
+    TestMenu(app.widget, 0, 9, &dir);
+    TestMenu(app.manager, 0, 9, &dir, true);
+    SetPropW(app.manager, L"Test.LanguageSnapshots", const_cast<wchar_t*>(dir.c_str()));
+    SetTimer(app.manager, 97, 180, [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
+        HWND dialog = GetWindow(hwnd, GW_ENABLEDPOPUP);
+        if (!dialog || dialog == hwnd || !GetDlgItem(dialog, IDC_MESSAGE_TEXT)) return;
+        KillTimer(hwnd, id);
+        Check(HasCaption(dialog, L"Delete reminder") && HasCaption(GetDlgItem(dialog, IDYES), L"&Yes") &&
+              HasCaption(GetDlgItem(dialog, IDOK), L"&No"), "English deletion confirmation translates title and buttons");
+        Check(GetFocus() == GetDlgItem(dialog, IDOK), "English confirmation still defaults to No");
+        Snap(dialog, static_cast<const wchar_t*>(GetPropW(hwnd, L"Test.LanguageSnapshots")), L"40_en_confirm.png");
+        SendMessageW(dialog, WM_COMMAND, IDOK, 0);
+    });
+    const float managerScale = GetDpiForWindow(app.manager) / 96.0f;
+    const SIZE managerExtent = extent(app.manager);
+    ClickClient(app.manager, managerExtent.cx - 65 * managerScale, 212 * managerScale);
+    KillTimer(app.manager, 97);
+    RemovePropW(app.manager, L"Test.LanguageSnapshots");
+    Check(app.data.reminders.size() == beforeReminders.size(), "English deletion confirmation can cancel without deleting");
+    // Use a one-time test reminder so restoring it cannot advance a recurring schedule.
+    const auto oneTime = std::find_if(app.data.reminders.begin(), app.data.reminders.end(), [](const Reminder& reminder) {
+        return !reminder.completed && !reminder.undated && reminder.repeat == Repeat::None;
+    });
+    Check(oneTime != app.data.reminders.end(), "one-time fixture available for English completed page");
+    if (oneTime != app.data.reminders.end()) {
+        const auto id = oneTime->id;
+        app.CompleteReminder(id);
+        ClickClient(app.manager, 220 * managerScale, 118 * managerScale);
+        Snap(app.manager, dir, L"41_en_manager_completed.png");
+        app.RestoreReminder(id);
+        ClickClient(app.manager, 96 * managerScale, 118 * managerScale);
+    }
+    if (!app.data.reminders.empty()) {
+        const auto& reminder = app.data.reminders.front();
+        PopupShowFor(reminder, reminder.due);
+        Pump(50);
+        Snap(app.popup, dir, L"36_en_popup.png");
+        PopupHide();
+    }
+    AppearanceShow();
+    dlg = app.appearance;
+    Check(HasCaption(dlg, L"Appearance · TableMod") && HasCaption(GetDlgItem(dlg, IDC_UI_FONT), initial.fontFamily.c_str()),
+          "English appearance uses English font label");
+    SendMessageW(dlg, WM_COMMAND, CMD_LANGUAGE_ZH, 0);
+    SendDlgItemMessageW(dlg, IDOK, BM_CLICK, 0, 0);
+    Check(!i18n::English() && HasCaption(app.manager, L"TableMod · 提醒管理"), "switch back to Chinese updates existing windows");
 }
 
 std::wstring TestUndatedReminders(App& app, const std::wstring& snapDir) {
@@ -798,6 +967,7 @@ int wmain(int argc, wchar_t** argv) {
     TestMessages(app.manager, snapDir);
     TestAppearance(app, snapDir);
     TestFontAppearance(app, snapDir);
+    TestLanguage(app, snapDir);
 
     // New editor snapshot.
     Check(EditorOpen(L"", error), "new editor opens");
@@ -846,16 +1016,16 @@ int wmain(int argc, wchar_t** argv) {
         DeleteObject(frame);
         if (themed) {
             const float s = GetDpiForWindow(app.editor) / 96.0f;
-            ClickClient(app.editor, 257 * s, 215 * s);
+            ClickClient(app.editor, 257 * s, 295 * s);
             Pump(100);
             Check(DateTime_GetMonthCal(date) != nullptr, "themed calendar button opens native calendar");
             SendMessageW(date, DTM_CLOSEMONTHCAL, 0, 0);
             SYSTEMTIME before{};
             DateTime_GetSystemtime(time, &before);
-            ClickClient(app.editor, 415 * s, 206 * s);
+            ClickClient(app.editor, 415 * s, 286 * s);
             Check(DateTime_GetSystemtime(time, &result) == GDT_VALID &&
                   (result.wHour != before.wHour || result.wMinute != before.wMinute), "themed time up button adjusts selected segment");
-            ClickClient(app.editor, 415 * s, 224 * s);
+            ClickClient(app.editor, 415 * s, 304 * s);
             Check(DateTime_GetSystemtime(time, &result) == GDT_VALID && result.wHour == before.wHour && result.wMinute == before.wMinute,
                   "themed time down button restores selected segment");
         }
@@ -866,6 +1036,44 @@ int wmain(int argc, wchar_t** argv) {
 
     TestMenu(app.editor, 105, 5);
     TestMenu(app.editor, 405, static_cast<int>(model::LeadOptions().size()));
+    {
+        HWND editor = app.editor;
+        const float s = GetDpiForWindow(editor) / 96.0f;
+        const size_t before = app.data.reminders.size();
+        SetDlgItemTextW(editor, 2002, L"保留备注");
+        SetDlgItemTextW(editor, 2006, L"明天提醒我十点交作业");
+        ClickClient(editor, 560 * s, 121 * s);
+        SYSTEMTIME date{}, time{};
+        model::LocalDateTime tomorrow{};
+        model::LocalFromEpoch(app.Now(), tomorrow); ++tomorrow.day;
+        tomorrow.hour = 10; tomorrow.minute = 0; tomorrow.second = 0;
+        model::LocalFromEpoch(model::EpochFromLocal(tomorrow), tomorrow);
+        Check(HasCaption(GetDlgItem(editor, 2001), L"交作业") &&
+              DateTime_GetSystemtime(GetDlgItem(editor, 2003), &date) == GDT_VALID &&
+              DateTime_GetSystemtime(GetDlgItem(editor, 2004), &time) == GDT_VALID &&
+              date.wYear == tomorrow.year && date.wMonth == tomorrow.month && date.wDay == tomorrow.day &&
+              time.wHour == 10 && time.wMinute == 0 && app.data.reminders.size() == before,
+              "Chinese quick entry button fills tomorrow 10:00 without saving");
+        Snap(editor, snapDir, L"43_zh_quick_tomorrow.png");
+        SetDlgItemTextW(editor, 2006, L"明天25:00提醒我上课");
+        SendMessageW(editor, WM_APP_EDITOR_SAVE, 0, 0);
+        Check(app.editor == editor && HasCaption(GetDlgItem(editor, 2001), L"交作业") &&
+              HasCaption(GetDlgItem(editor, 2002), L"保留备注") && app.data.reminders.size() == before,
+              "invalid quick entry leaves fields intact and blocks accidental save");
+        Snap(editor, snapDir, L"44_zh_quick_invalid.png");
+        SetDlgItemTextW(editor, 2006, L"每周五早上八点提醒我上课");
+        ClickClient(editor, 560 * s, 121 * s);
+        Snap(editor, snapDir, L"45_zh_quick_weekly.png");
+        SendMessageW(editor, WM_APP_EDITOR_SAVE, 0, 0);
+        const std::wstring id = IdByTitle(app, L"上课");
+        const Reminder* saved = app.Find(id);
+        model::LocalDateTime dt{};
+        Check(!app.editor && saved && saved->repeat == Repeat::Weekly && saved->leadMinutes == 0 &&
+              saved->note == L"保留备注" && model::LocalFromEpoch(saved->due, dt) &&
+              dt.weekday == 5 && dt.hour == 8 && dt.minute == 0 && app.data.reminders.size() == before + 1,
+              "weekly quick entry saves anchored Friday at 08:00 with on-time lead");
+        if (saved) app.DeleteReminder(id);
+    }
     app.CloseEditor();
     Pump(200);
     Check(app.editor == nullptr, "editor closes");
@@ -874,6 +1082,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring weeklyId = IdByTitle(app, L"提交周报");
     Check(!weeklyId.empty(), "weekly reminder id found");
     Check(EditorOpen(weeklyId, error), "edit editor opens");
+    Check(GetDlgItem(app.editor, 2006) == nullptr, "quick entry is only present for new reminders");
     Check(HasCaption(app.editor, L"编辑提醒 · TableMod"), "TableMod edit title");
     Pump(250);
     Snap(app.editor, snapDir, L"05_editor_edit.png");
@@ -1166,6 +1375,8 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring todoId = TestUndatedReminders(app, snapDir);
     // Relaunch with the todo, then remove it and check the compact empty layout.
     app.data.settings.appearance = {320, 248, 64, 23, 30, 45};
+    app.data.settings.language = UiLanguage::English;
+    i18n::SetLanguage(UiLanguage::English);
     app.ToggleAutoStart();
     app.Exit();
     Pump(80);
@@ -1174,6 +1385,7 @@ int wmain(int argc, wchar_t** argv) {
     g_app = &reopened;
     Check(reopened.Initialize(GetModuleHandleW(nullptr), dataDir, error), "relaunch with saved settings");
     if (reopened.widget) {
+        Check(reopened.data.settings.language == UiLanguage::English && i18n::English(), "English language survives app restart");
         Check(reopened.data.settings.autoStart && reopened.IsAutoStartEnabled(), "startup enabled across relaunch");
         const Reminder* todo = reopened.Find(todoId);
         Check(todo && todo->undated && todo->due == 0 && !reopened.HasOverdue() && !reopened.activePopupValid,

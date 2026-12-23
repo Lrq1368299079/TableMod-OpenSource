@@ -145,12 +145,12 @@ void PaintPopup(HWND hwnd, HDC dc) {
 
         // 目标时间与倒计时说明
         const int64_t now = model::NowSeconds();
-        const std::wstring target = L"目标时间  " + model::FormatDateText(st->due, now);
+        const std::wstring target = i18n::Tr(L"目标时间  ", L"Due  ") + model::FormatDateText(st->due, now);
         ui::DrawText(g, target, lo.info1, dp(13.5f), ui::TSBold, ui::kAccentDark);
 
         std::wstring detail = model::HumanCountdown(st->due, now);
         detail += L"  ·  ";
-        detail += (st->leadMinutes <= 0 ? std::wstring(L"到点提醒") : model::LeadLabel(st->leadMinutes));
+        detail += (st->leadMinutes <= 0 ? std::wstring(i18n::Tr(L"到点提醒", L"On time")) : model::LeadLabel(st->leadMinutes));
         if (st->repeat != Repeat::None) {
             detail += L"  ·  ";
             detail += model::RepeatLabel(st->repeat);
@@ -174,21 +174,21 @@ void PaintPopup(HWND hwnd, HDC dc) {
             ui::StrokeRoundRect(g, ui::kBorderStrong, RectF(lo.dismiss.X + 0.5f, lo.dismiss.Y + 0.5f,
                                                            lo.dismiss.Width - 1.0f, lo.dismiss.Height - 1.0f),
                                 radius, 1.0f);
-            ui::DrawText(g, L"知道了", lo.dismiss, dp(13.0f), ui::TSBold, ui::kInkSoft,
+            ui::DrawText(g, i18n::Tr(L"知道了", L"Dismiss"), lo.dismiss, dp(13.0f), ui::TSBold, ui::kInkSoft,
                          StringAlignmentCenter);
         }
         // 稍后 10 分钟
         {
             const bool hovered = st->hover == PH_SNOOZE;
             ui::FillRoundRect(g, hovered ? ui::kAccentSoftHover : ui::kAccentSoft, lo.snooze, radius);
-            ui::DrawText(g, L"稍后 " + std::to_wstring(model::kSnoozeMinutes) + L" 分钟", lo.snooze,
+            ui::DrawText(g, i18n::Tr(L"稍后 ", L"Snooze ") + std::to_wstring(model::kSnoozeMinutes) + i18n::Tr(L" 分钟", L" min"), lo.snooze,
                          dp(13.0f), ui::TSBold, ui::kAccentDark, StringAlignmentCenter);
         }
         // 完成
         {
             const bool hovered = st->hover == PH_COMPLETE;
             ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.complete, radius);
-            ui::DrawText(g, L"完成", lo.complete, dp(13.0f), ui::TSBold, ui::kSurface,
+            ui::DrawText(g, i18n::Tr(L"完成", L"Done"), lo.complete, dp(13.0f), ui::TSBold, ui::kSurface,
                          StringAlignmentCenter);
         }
     });

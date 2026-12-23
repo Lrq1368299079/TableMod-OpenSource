@@ -34,6 +34,7 @@ const Field fields[] = {
 
 struct AppearanceState {
     Appearance draft;
+    UiLanguage language = UiLanguage::Chinese;
     float scale = 1;
     HFONT font = nullptr;
     HBRUSH background = CreateSolidBrush(ui::kBg);
@@ -92,6 +93,7 @@ void Layout(HWND hwnd, AppearanceState& st, const RECT* suggested = nullptr) {
     }
     place(IDC_AUTO_HEIGHT, 248, 24, 88, 26);
     place(IDC_UI_FONT, 124, 414, 212, 38);
+    place(IDC_UI_LANGUAGE, 124, 458, 212, 34);
     place(IDC_RESET_APPEARANCE, 24, 514, 90, 40);
     place(IDCANCEL, 472, 514, 96, 40);
     place(IDOK, 580, 514, 120, 40);
@@ -102,6 +104,7 @@ void Layout(HWND hwnd, AppearanceState& st, const RECT* suggested = nullptr) {
 
 void ReadFields(HWND hwnd, AppearanceState& st) {
     if (st.filling) return;
+    i18n::ScopedLanguage language(st.language);
     const bool automatic = IsDlgButtonChecked(hwnd, IDC_AUTO_HEIGHT) == BST_CHECKED;
     if (automatic) st.draft.height = 0;
     else if (!st.draft.height) st.draft.height = WidgetAutoHeight(g_app->ActiveCount());
@@ -123,8 +126,9 @@ void ReadFields(HWND hwnd, AppearanceState& st) {
             st.draft.*(f.member) = value;
         } else if (!st.invalid) {
             st.invalid = f.id;
-            st.error = std::wstring(f.name) + L"应为 " + std::to_wstring(f.low) +
-                       L" 到 " + std::to_wstring(f.high) + L" 之间的整数";
+            const auto name = f.id == IDC_WIDGET_RADIUS ? i18n::Tr(L"圆角半径", L"Corner radius") : f.name;
+            st.error = std::wstring(name) + i18n::Tr(L"应为 ", L" must be an integer from ") + std::to_wstring(f.low) +
+                       i18n::Tr(L" 到 ", L" to ") + std::to_wstring(f.high) + i18n::Tr(L" 之间的整数", L"");
         }
     }
     InvalidateRect(hwnd, nullptr, FALSE);
@@ -132,7 +136,7 @@ void ReadFields(HWND hwnd, AppearanceState& st) {
 
 void UpdateFontLabel(HWND hwnd, const AppearanceState& st) {
     std::wstring label = st.draft.fontFamily;
-    for (const auto& f : ui::AvailableFonts()) if (f.family == st.draft.fontFamily) { label = f.label; break; }
+    for (const auto& f : ui::AvailableFonts()) if (f.family == st.draft.fontFamily) { label = st.language == UiLanguage::English ? f.family : f.label; break; }
     SetDlgItemTextW(hwnd, IDC_UI_FONT, label.c_str());
     InvalidateRect(GetDlgItem(hwnd, IDC_UI_FONT), nullptr, TRUE);
 }
@@ -151,12 +155,43 @@ void OpenFontMenu(HWND hwnd, AppearanceState& st) {
     const auto& fonts = ui::AvailableFonts();
     for (size_t i = 0; i < fonts.size(); ++i) {
         AppendMenuW(menu, MF_STRING | (st.draft.fontFamily == fonts[i].family ? MF_CHECKED : 0),
-                    static_cast<UINT_PTR>(CMD_UI_FONT_FIRST + i), fonts[i].label.c_str());
+                    static_cast<UINT_PTR>(CMD_UI_FONT_FIRST + i), (st.language == UiLanguage::English ? fonts[i].family : fonts[i].label).c_str());
     }
     RECT box{};
     GetWindowRect(GetDlgItem(hwnd, IDC_UI_FONT), &box);
     const int command = ui::ShowPopupMenu(hwnd, menu, {box.left, box.bottom});
     if (command >= CMD_UI_FONT_FIRST) ChooseDraftFont(hwnd, st, static_cast<size_t>(command - CMD_UI_FONT_FIRST));
+}
+
+void UpdateLanguageLabels(HWND hwnd, AppearanceState& st) {
+    i18n::ScopedLanguage language(st.language);
+    SetWindowTextW(hwnd, i18n::Tr(L"外观设置 · TableMod", L"Appearance · TableMod"));
+    SetDlgItemTextW(hwnd, IDC_AUTO_HEIGHT, i18n::Tr(L"自动高度", L"Auto ht."));
+    SetDlgItemTextW(hwnd, IDC_RESET_APPEARANCE, i18n::Tr(L"恢复默认", L"Reset"));
+    SetDlgItemTextW(hwnd, IDCANCEL, i18n::Tr(L"取消", L"Cancel"));
+    SetDlgItemTextW(hwnd, IDOK, i18n::Tr(L"保存设置", L"Save"));
+    SetDlgItemTextW(hwnd, IDC_UI_LANGUAGE, i18n::Tr(L"中文", L"English"));
+    UpdateFontLabel(hwnd, st);
+}
+
+void ChooseDraftLanguage(HWND hwnd, AppearanceState& st, UiLanguage language) {
+    st.language = language;
+    UpdateLanguageLabels(hwnd, st);
+    ReadFields(hwnd, st);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+void OpenLanguageMenu(HWND hwnd, AppearanceState& st) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING | (st.language == UiLanguage::Chinese ? MF_CHECKED : 0), CMD_LANGUAGE_ZH,
+                st.language == UiLanguage::English ? L"Chinese" : L"中文");
+    AppendMenuW(menu, MF_STRING | (st.language == UiLanguage::English ? MF_CHECKED : 0), CMD_LANGUAGE_EN, L"English");
+    RECT box{};
+    GetWindowRect(GetDlgItem(hwnd, IDC_UI_LANGUAGE), &box);
+    const int command = ui::ShowPopupMenu(hwnd, menu, {box.left, box.bottom});
+    if (command == CMD_LANGUAGE_ZH) ChooseDraftLanguage(hwnd, st, UiLanguage::Chinese);
+    if (command == CMD_LANGUAGE_EN) ChooseDraftLanguage(hwnd, st, UiLanguage::English);
 }
 
 void FillFields(HWND hwnd, AppearanceState& st, const Appearance& a) {
@@ -197,18 +232,19 @@ void DrawSlider(Graphics& g, const Field& f, const Appearance& a, bool dragging)
 }
 
 void Paint(HWND hwnd, HDC dc, const AppearanceState& st) {
+    i18n::ScopedLanguage language(st.language);
     ui::PaintBuffered(hwnd, dc, [&](Graphics& g) {
         g.Clear(ui::C(ui::kBg));
         g.ScaleTransform(st.scale, st.scale);
         const auto& a = st.draft;
-        ui::DrawTextAt(g, L"窗口大小", 28, 22, 180, 28, 16, ui::TSBold, ui::kInk);
-        ui::DrawTextAt(g, L"拖动桌面挂件边缘或角落调整大小。", 28, 57, 308, 23, 13, ui::TSRegular, ui::kInkSoft);
-        ui::DrawTextAt(g, L"上下拉伸后自动切换为固定高度。", 28, 80, 308, 23, 12, ui::TSRegular, ui::kMuted);
-        ui::DrawTextAt(g, L"圆角半径", 28, 116, 140, 28, 16, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, i18n::Tr(L"窗口大小", L"Window size"), 28, 22, 180, 28, 16, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, i18n::Tr(L"拖动桌面挂件边缘或角落调整大小。", L"Drag widget edges or corners to resize."), 28, 57, 308, 23, 13, ui::TSRegular, ui::kInkSoft);
+        ui::DrawTextAt(g, i18n::Tr(L"上下拉伸后自动切换为固定高度。", L"Resizing vertically fixes the height."), 28, 80, 308, 23, 12, ui::TSRegular, ui::kMuted);
+        ui::DrawTextAt(g, i18n::Tr(L"圆角半径", L"Corner radius"), 28, 116, 140, 28, 16, ui::TSBold, ui::kInk);
         ui::DrawTextAt(g, L"0 – " + std::to_wstring(a.maxRadius) + L" px", 200, 116, 136, 28,
                        12, ui::TSRegular, ui::kMuted, StringAlignmentFar);
         ui::DrawLine(g, 28, 206, 336, 206, ui::kBorder);
-        ui::DrawTextAt(g, L"背景颜色", 28, 222, 110, 30, 16, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, i18n::Tr(L"背景颜色", L"Background"), 28, 222, 110, 30, 16, ui::TSBold, ui::kInk);
         wchar_t hex[12]{};
         swprintf_s(hex, L"#%02X%02X%02X", a.red, a.green, a.blue);
         ui::FillRoundRect(g, Background(a), RectF(235, 226, 24, 22), 6);
@@ -228,16 +264,17 @@ void Paint(HWND hwnd, HDC dc, const AppearanceState& st) {
         }
 
         ui::DrawLine(g, 28, 406, 336, 406, ui::kBorder);
-        ui::DrawTextAt(g, L"应用字体", 28, 414, 92, 38, 16, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, i18n::Tr(L"应用字体", L"UI font"), 28, 414, 92, 38, 16, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, i18n::Tr(L"界面语言", L"Language"), 28, 458, 92, 34, 16, ui::TSBold, ui::kInk);
         const RectF panel(364, 24, 336, 450);
         LinearGradientBrush background(panel, ui::C(RGB(234, 231, 223)), ui::C(RGB(221, 218, 211)), 75.0f);
         ui::FillRoundRect(g, background, panel, 18);
         const SIZE size = DrawWidgetPreview(g, RectF(382, 72, 300, 380), a);
         const bool limited = size.cx != a.width || size.cy != CurrentHeight(a);
-        ui::DrawTextAt(g, limited ? L"预览 · 已适配屏幕" : L"挂件预览", 382, 37, 152, 24, 13, ui::TSBold, ui::kInkSoft);
+        ui::DrawTextAt(g, limited ? i18n::Tr(L"预览 · 已适配屏幕", L"Preview (fit)") : i18n::Tr(L"挂件预览", L"Widget preview"), 382, 37, 152, 24, 13, ui::TSBold, ui::kInkSoft);
         const std::wstring dimensions = std::to_wstring(size.cx) + L" × " + std::to_wstring(size.cy) + L" px";
         ui::DrawTextAt(g, dimensions, 504, 37, 178, 24, 12, ui::TSRegular, ui::kInkSoft, StringAlignmentFar);
-        ui::DrawTextAt(g, st.error, 28, 472, 650, 30, 12, ui::TSBold, ui::kDanger);
+        ui::DrawTextAt(g, st.error, 28, 491, 650, 22, 12, ui::TSBold, ui::kDanger);
     });
 }
 
@@ -249,7 +286,7 @@ void DrawButton(const DRAWITEMSTRUCT& item, float scale) {
         const bool focused = (item.itemState & ODS_FOCUS) != 0;
         RectF r = ui::RectFOf(item.rcItem);
         r.Inflate(-scale, -scale);
-        if (item.CtlID == IDC_UI_FONT) {
+        if (item.CtlID == IDC_UI_FONT || item.CtlID == IDC_UI_LANGUAGE) {
             ui::FillRoundRect(g, pressed ? ui::kSurfaceHover : ui::kField, r, 10 * scale);
             ui::StrokeInsetRoundRect(g, focused ? ui::kAccent : ui::kBorder, r, 10 * scale, focused ? 1.5f * scale : scale);
             wchar_t label[96]{};
@@ -300,21 +337,27 @@ void Save(HWND hwnd, AppearanceState& st) {
     auto& s = g_app->data.settings;
     const Settings before = s;
     s.appearance = st.draft;
+    s.language = st.language;
+    i18n::SetLanguage(s.language);
     // 调整大小可能使挂件位置变动，两者一起落盘。
     WidgetRefresh(false);
     if (!g_app->SaveState()) {
         s.appearance = before.appearance;
+        s.language = before.language;
+        i18n::SetLanguage(s.language);
         s.widgetX = before.widgetX;
         s.widgetY = before.widgetY;
         s.widgetPosSet = before.widgetPosSet;
         WidgetRefresh(false);
-        st.error = L"保存失败，请检查数据目录是否可写。";
+        { i18n::ScopedLanguage language(st.language);
+          st.error = i18n::Tr(L"保存失败，请检查数据目录是否可写。", L"Save failed. Check data folder permissions."); }
         InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
     EditorRefreshFont();
     ManagerRefresh();
     PopupRefreshFont();
+    g_app->UpdateTrayTip();
     DestroyWindow(hwnd);
 }
 
@@ -326,7 +369,9 @@ INT_PTR CALLBACK AppearanceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetDialogDpiChangeBehavior(hwnd, DDC_DISABLE_ALL, DDC_DISABLE_ALL);
         ui::ApplyLightTitleBar(hwnd);
         for (const auto& f : fields) SendDlgItemMessageW(hwnd, f.id, EM_SETLIMITTEXT, 5, 0);
+        st->language = g_app->data.settings.language;
         Layout(hwnd, *st);
+        UpdateLanguageLabels(hwnd, *st);
         FillFields(hwnd, *st, g_app->data.settings.appearance);
         return TRUE;
     }
@@ -344,9 +389,12 @@ INT_PTR CALLBACK AppearanceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PRINTCLIENT:
             Paint(hwnd, reinterpret_cast<HDC>(wp), *st);
             return TRUE;
-        case WM_DRAWITEM:
+        case WM_DRAWITEM: {
+            // These captions reflect the draft language, even before Save.
+            i18n::ScopedLanguage language(st->language);
             DrawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lp), st->scale);
             return TRUE;
+        }
         case WM_CTLCOLOREDIT: {
             HDC dc = reinterpret_cast<HDC>(wp);
             SetTextColor(dc, ui::kInk);
@@ -363,6 +411,15 @@ INT_PTR CALLBACK AppearanceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             switch (id) {
+                case IDC_UI_LANGUAGE:
+                    OpenLanguageMenu(hwnd, *st);
+                    return TRUE;
+                case CMD_LANGUAGE_ZH:
+                    ChooseDraftLanguage(hwnd, *st, UiLanguage::Chinese);
+                    return TRUE;
+                case CMD_LANGUAGE_EN:
+                    ChooseDraftLanguage(hwnd, *st, UiLanguage::English);
+                    return TRUE;
                 case IDC_UI_FONT:
                     OpenFontMenu(hwnd, *st);
                     return TRUE;
@@ -457,7 +514,7 @@ void AppearanceShow() {
     if (!hwnd) {
         hwnd = CreateDialogW(g_app->hInst, MAKEINTRESOURCEW(IDD_APPEARANCE), nullptr, AppearanceProc);
         if (!hwnd) {
-            ui::ShowMessage(nullptr, L"无法打开外观设置。", kAppName, MB_OK | MB_ICONERROR);
+            ui::ShowMessage(nullptr, i18n::Tr(L"无法打开外观设置。", L"Could not open appearance settings."), kAppName, MB_OK | MB_ICONERROR);
             return;
         }
         g_app->appearance = hwnd;

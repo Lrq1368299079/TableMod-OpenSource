@@ -29,6 +29,7 @@ void EditorClose();
 void EditorDestroy();
 void EditorRefreshPreview();
 void EditorRefreshFont();
+void OpenEnglishCalendar(HWND owner, HWND picker);
 
 // ---- 提醒弹窗 ----
 bool PopupRegisterClass(HINSTANCE instance);

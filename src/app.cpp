@@ -39,7 +39,7 @@ std::wstring FormatWindowsError(DWORD code) {
     wchar_t* text = nullptr;
     const DWORD size = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
                                           FORMAT_MESSAGE_IGNORE_INSERTS,
-                                      nullptr, code, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
+                                      nullptr, code, i18n::English() ? MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US) : 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
     std::wstring result;
     if (size && text) {
         result.assign(text, size);
@@ -47,7 +47,7 @@ std::wstring FormatWindowsError(DWORD code) {
             result.pop_back();
         }
     } else {
-        result = L"错误 " + std::to_wstring(code);
+        result = i18n::Tr(L"错误 ", L"Error ") + std::to_wstring(code);
     }
     if (text) LocalFree(text);
     return result;
@@ -231,7 +231,7 @@ HRESULT SetStartupShortcut(const std::wstring& directory, bool enable) {
 bool ProbeDirectoryWritable(const std::wstring& dir, std::wstring& detail) {
     detail.clear();
     if (dir.empty()) {
-        detail = L"路径为空";
+        detail = i18n::Tr(L"路径为空", L"Empty path");
         return false;
     }
     wchar_t name[96]{};
@@ -242,7 +242,7 @@ bool ProbeDirectoryWritable(const std::wstring& dir, std::wstring& detail) {
                               FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         const DWORD code = GetLastError();
-        detail = L"无法写入（" + FormatWindowsError(code) + L"）";
+        detail = i18n::Tr(L"无法写入（", L"Cannot write (") + FormatWindowsError(code) + i18n::Tr(L"）", L")");
         return false;
     }
     const char payload[] = "ok";
@@ -251,7 +251,7 @@ bool ProbeDirectoryWritable(const std::wstring& dir, std::wstring& detail) {
     CloseHandle(file);
     DeleteFileW(probe.c_str());
     if (!wrote || written != 2) {
-        detail = L"写入测试文件失败";
+        detail = i18n::Tr(L"写入测试文件失败", L"Could not write the test file");
         return false;
     }
     return true;
@@ -260,18 +260,18 @@ bool ProbeDirectoryWritable(const std::wstring& dir, std::wstring& detail) {
 bool EnsureWritableDirectory(const std::wstring& dir, std::wstring& detail) {
     detail.clear();
     if (dir.empty()) {
-        detail = L"路径为空";
+        detail = i18n::Tr(L"路径为空", L"Empty path");
         return false;
     }
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dir), ec);
     if (ec) {
-        detail = L"无法创建目录（" + FormatWindowsError(static_cast<DWORD>(ec.value())) + L"）";
+        detail = i18n::Tr(L"无法创建目录（", L"Cannot create folder (") + FormatWindowsError(static_cast<DWORD>(ec.value())) + i18n::Tr(L"）", L")");
         return false;
     }
     const DWORD attributes = GetFileAttributesW(dir.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        detail = L"路径已存在但不是文件夹";
+        detail = i18n::Tr(L"路径已存在但不是文件夹", L"Path exists but is not a folder");
         return false;
     }
     return ProbeDirectoryWritable(dir, detail);
@@ -300,7 +300,7 @@ DataDirChoice ChooseDataDirectory(const std::wstring& overrideDir) {
         if (EnsureWritableDirectory(overrideDir, detail)) {
             return {true, overrideDir, {}, false};
         }
-        return {false, {}, L"无法使用指定的数据目录：\n" + overrideDir + L"\n" + detail, false};
+        return {false, {}, i18n::Tr(L"无法使用指定的数据目录：\n", L"Cannot use the specified data folder:\n") + overrideDir + L"\n" + detail, false};
     }
 
     struct Candidate {
@@ -314,8 +314,8 @@ DataDirChoice ChooseDataDirectory(const std::wstring& overrideDir) {
     const std::wstring temp = TempDirectory();
     if (!roaming.empty()) candidates.push_back({JoinPath(roaming, L"TableMod"), L"Roaming AppData"});
     if (!local.empty()) candidates.push_back({JoinPath(local, L"TableMod"), L"Local AppData"});
-    if (!exeDir.empty()) candidates.push_back({JoinPath(exeDir, L"TableModData"), L"程序目录旁的便携目录"});
-    if (!temp.empty()) candidates.push_back({JoinPath(temp, L"TableMod"), L"临时目录"});
+    if (!exeDir.empty()) candidates.push_back({JoinPath(exeDir, L"TableModData"), i18n::Tr(L"程序目录旁的便携目录", L"Portable folder beside the app")});
+    if (!temp.empty()) candidates.push_back({JoinPath(temp, L"TableMod"), i18n::Tr(L"临时目录", L"Temporary folder")});
 
     // 先寻找已有数据。即使它位于便携目录等后备位置，也继续沿用它，避免同一份提醒因启动环境不同而“消失”。
     std::wstring blockedExisting;
@@ -329,8 +329,8 @@ DataDirChoice ChooseDataDirectory(const std::wstring& overrideDir) {
     }
     if (!blockedExisting.empty()) {
         return {false, {},
-                L"检测到已有提醒数据，但当前无法写入该数据目录：\n" + blockedExisting +
-                    L"\n\n请检查该文件夹的写入权限。为避免提醒被分成多份，程序没有改用空数据目录启动。",
+                i18n::Tr(L"检测到已有提醒数据，但当前无法写入该数据目录：\n", L"Existing reminders were found, but the data folder is not writable:\n") + blockedExisting +
+                    i18n::Tr(L"\n\n请检查该文件夹的写入权限。为避免提醒被分成多份，程序没有改用空数据目录启动。", L"\n\nCheck folder permissions. To avoid splitting your reminders, the app did not start with an empty data folder."),
                 false};
     }
 
@@ -343,10 +343,10 @@ DataDirChoice ChooseDataDirectory(const std::wstring& overrideDir) {
         }
         attempts += L"• " + candidates[i].dir + L"：" + detail + L"\n";
     }
-    if (attempts.empty()) attempts = L"没有可用的候选目录。\n";
+    if (attempts.empty()) attempts = i18n::Tr(L"没有可用的候选目录。\n", L"No candidate folders available.\n");
     return {false, {},
-            L"无法创建或写入数据目录。\n\n已尝试：\n" + attempts +
-                L"\n可以检查这些文件夹的写入权限，或把程序复制到可写目录后再启动。",
+            i18n::Tr(L"无法创建或写入数据目录。\n\n已尝试：\n", L"Cannot create or write to a data folder.\n\nTried:\n") + attempts +
+                i18n::Tr(L"\n可以检查这些文件夹的写入权限，或把程序复制到可写目录后再启动。", L"\nCheck folder permissions or copy the app to a writable folder and restart."),
             false};
 }
 
@@ -371,16 +371,16 @@ bool SetAutoStartRegistry(HKEY userRegistry, bool enable, std::wstring& detail) 
         RegCloseKey(key);
     }
     if (status == ERROR_ACCESS_DENIED) {
-        detail = L"Windows 拒绝访问当前用户的启动项。请检查系统权限或安全软件的启动项保护设置。";
+        detail = i18n::Tr(L"Windows 拒绝访问当前用户的启动项。请检查系统权限或安全软件的启动项保护设置。", L"Windows denied access to startup settings. Check system permissions or startup protection in security software.");
         return false;
     }
     if (status != ERROR_SUCCESS) {
-        detail = L"无法修改启动项：" + FormatWindowsError(status);
+        detail = i18n::Tr(L"无法修改启动项：", L"Cannot change startup settings: ") + FormatWindowsError(status);
         return false;
     }
     const auto saved = ReadAutoStart(userRegistry);
     if (saved.status != ERROR_SUCCESS || saved.IsCurrent() != enable) {
-        detail = L"无法确认修改结果，请在 Windows 设置的“应用 → 启动”中检查 TableMod。";
+        detail = i18n::Tr(L"无法确认修改结果，请在 Windows 设置的“应用 → 启动”中检查 TableMod。", L"Could not verify the change. Check TableMod in Windows Settings > Apps > Startup.");
         return false;
     }
     return true;
@@ -392,7 +392,7 @@ void NormalizeLoadedData(AppData& data) {
     for (auto& r : data.reminders) {
         r.title = model::Trim(r.title);
         r.note = model::Trim(r.note);
-        if (r.title.empty()) r.title = L"未命名提醒";
+        if (r.title.empty()) r.title = i18n::Tr(L"未命名提醒", L"Untitled reminder");
         if (!r.undated && r.due <= 0) r.due = now + 3600;
         if (r.leadMinutes < 0) r.leadMinutes = 15;
         if (r.leadMinutes > 525600) r.leadMinutes = 525600;
@@ -431,6 +431,7 @@ bool App::PreserveCorruptFile(const std::wstring& path) {
 bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, std::wstring& error) {
     error.clear();
     hInst = instance;
+    i18n::SetLanguage(data.settings.language);
 
     const DataDirChoice choice = ChooseDataDirectory(dataDirOverride);
     if (!choice.ok) {
@@ -447,20 +448,23 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
     const LoadOutcome outcome = LoadData(statePath, loaded, loadDetail);
     if (outcome == LoadOutcome::Ok) {
         data = std::move(loaded);
+        i18n::SetLanguage(data.settings.language);
     } else if (outcome == LoadOutcome::RecoveredBackup) {
         const bool preserved = PreserveCorruptFile(statePath);
         data = std::move(loaded);
+        i18n::SetLanguage(data.settings.language);
         startupNotice = loadDetail;
-        if (preserved) startupNotice += L"\n\n原数据文件已保留为 state.corrupt.json。";
+        if (preserved) startupNotice += i18n::Tr(L"\n\n原数据文件已保留为 state.corrupt.json。", L"\n\nThe original file was saved as state.corrupt.json.");
     } else if (outcome == LoadOutcome::Error) {
         const bool preserved = PreserveCorruptFile(statePath);
         data = AppData{};
         startupNotice = loadDetail;
-        startupNotice += preserved ? L"\n\n原数据文件已保留为 state.corrupt.json，程序已以空数据启动。"
-                                   : L"\n\n程序已以空数据启动。";
+        startupNotice += preserved ? i18n::Tr(L"\n\n原数据文件已保留为 state.corrupt.json，程序已以空数据启动。", L"\n\nThe original file was saved as state.corrupt.json. The app started with empty data.")
+                                   : i18n::Tr(L"\n\n程序已以空数据启动。", L"\n\nThe app started with empty data.");
     } else {
         data = AppData{};
     }
+    i18n::SetLanguage(data.settings.language);
     NormalizeLoadedData(data);
 
     // 保留用户在 Windows 中的选择。只有原路径已失效时才修复已开启的自启。
@@ -483,7 +487,7 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
     // ---- GDI+ 与窗口类 ----
     Gdiplus::GdiplusStartupInput input;
     if (GdiplusStartup(&gdiplusToken, &input, nullptr) != Gdiplus::Ok) {
-        error = L"无法初始化图形组件。";
+        error = i18n::Tr(L"无法初始化图形组件。", L"Could not initialize graphics.");
         return false;
     }
 
@@ -498,7 +502,7 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
 
     if (!WidgetRegisterClass(hInst) || !ManagerRegisterClass(hInst) ||
         !EditorRegisterClass(hInst) || !PopupRegisterClass(hInst)) {
-        error = L"无法注册窗口类。";
+        error = i18n::Tr(L"无法注册窗口类。", L"Could not register window classes.");
         return false;
     }
 
@@ -514,7 +518,7 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
     controller = CreateWindowExW(0, kControllerClass, L"TableMod.Controller", WS_OVERLAPPED,
                                  0, 0, 0, 0, nullptr, nullptr, hInst, nullptr);
     if (!controller) {
-        error = L"无法创建程序控制窗口。";
+        error = i18n::Tr(L"无法创建程序控制窗口。", L"Could not create the controller window.");
         Shutdown();
         return false;
     }
@@ -522,7 +526,7 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
 
     widget = WidgetCreate();
     if (!widget) {
-        error = L"无法创建桌面挂件。";
+        error = i18n::Tr(L"无法创建桌面挂件。", L"Could not create the desktop widget.");
         Shutdown();
         return false;
     }
@@ -594,8 +598,8 @@ bool App::SaveState() {
         lastSaveError = detail;
         if (!saveErrorShown && initialized && !exiting) {
             saveErrorShown = true;
-            const std::wstring text = std::wstring(kAppName) + L" 无法保存数据：\n" + detail +
-                                      L"\n\n请检查磁盘空间以及数据目录的写入权限。";
+            const std::wstring text = std::wstring(kAppName) + i18n::Tr(L" 无法保存数据：\n", L" could not save data:\n") + detail +
+                                      i18n::Tr(L"\n\n请检查磁盘空间以及数据目录的写入权限。", L"\n\nCheck disk space and data folder permissions.");
             ui::ShowMessage(appearance ? appearance : (manager && IsWindowVisible(manager) ? manager : nullptr), text.c_str(),
                         kAppName, MB_OK | MB_ICONERROR);
         }
@@ -1025,15 +1029,15 @@ void App::ToggleAutoStart() {
     std::wstring detail;
     HRESULT status = shortcut.status;
     if (SUCCEEDED(status) && target && shortcut.exists) {
-        detail = L"启动文件夹中已有同名快捷方式。请在 Windows 的启动应用中检查 TableMod。";
+        detail = i18n::Tr(L"启动文件夹中已有同名快捷方式。请在 Windows 的启动应用中检查 TableMod。", L"A shortcut with the same name exists. Check TableMod in Windows Startup Apps.");
     } else if (SUCCEEDED(status) && target && !entry.command.empty()) {
-        detail = L"已存在其他 TableMod 自启项。请先在 Windows 的启动应用中检查该项。";
+        detail = i18n::Tr(L"已存在其他 TableMod 自启项。请先在 Windows 的启动应用中检查该项。", L"Another TableMod startup entry exists. Check it in Windows Startup Apps.");
     } else if (SUCCEEDED(status) && (!legacy || SetAutoStartRegistry(userRegistry, false, detail))) {
         if (target || shortcut.current) status = SetStartupShortcut(directory, target);
     }
     if (FAILED(status) && detail.empty()) {
         const DWORD error = HRESULT_FACILITY(status) == FACILITY_WIN32 ? HRESULT_CODE(status) : static_cast<DWORD>(status);
-        detail = L"无法修改当前用户的启动文件夹：" + FormatWindowsError(error);
+        detail = i18n::Tr(L"无法修改当前用户的启动文件夹：", L"Cannot modify the current user's Startup folder: ") + FormatWindowsError(error);
     }
     if (detail.empty() && IsAutoStartEnabled() == target) {
         data.settings.autoStart = target;
@@ -1044,22 +1048,24 @@ void App::ToggleAutoStart() {
     const HWND owner = manager && IsWindowVisible(manager) ? manager : nullptr;
     if (status == E_ACCESSDENIED || status == STG_E_ACCESSDENIED) {
         const wchar_t* message = HasLowIntegrity()
-            ? L"此 TableMod 实例以低完整性级别运行。Windows 不允许它修改登录自启。\n\n"
-              L"是否打开 Windows 的“启动应用”设置？"
-            : L"Windows 拒绝 TableMod 修改登录自启。\n\n"
-              L"是否打开 Windows 的“启动应用”设置？";
+            ? i18n::Tr(L"此 TableMod 实例以低完整性级别运行。Windows 不允许它修改登录自启。\n\n"
+                       L"是否打开 Windows 的“启动应用”设置？",
+                       L"This instance runs at low integrity. Windows blocks changes to sign-in startup.\n\nOpen Windows Startup Apps?")
+            : i18n::Tr(L"Windows 拒绝 TableMod 修改登录自启。\n\n"
+                       L"是否打开 Windows 的“启动应用”设置？",
+                       L"Windows denied changes to sign-in startup.\n\nOpen Windows Startup Apps?");
         if (ui::ShowMessage(owner, message, kAppName, MB_YESNO | MB_ICONWARNING) == IDYES) {
             const auto result = ShellExecuteW(owner, L"open", L"ms-settings:startupapps",
                                               nullptr, nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(result) <= 32) {
-                ui::ShowMessage(owner, L"无法打开 Windows 设置。请在 Windows 设置中进入“应用 → 启动”。",
+                ui::ShowMessage(owner, i18n::Tr(L"无法打开 Windows 设置。请在 Windows 设置中进入“应用 → 启动”。", L"Could not open Windows Settings. Go to Apps > Startup."),
                                 kAppName, MB_OK | MB_ICONWARNING);
             }
         }
         return;
     }
-    if (detail.empty()) detail = L"无法确认修改结果，请在 Windows 的启动应用中检查 TableMod。";
-    const std::wstring text = L"无法修改开机自启设置。\n\n" + detail;
+    if (detail.empty()) detail = i18n::Tr(L"无法确认修改结果，请在 Windows 的启动应用中检查 TableMod。", L"Could not verify the change. Check TableMod in Windows Startup Apps.");
+    const std::wstring text = i18n::Tr(L"无法修改开机自启设置。\n\n", L"Cannot change startup settings.\n\n") + detail;
     ui::ShowMessage(owner, text.c_str(), kAppName, MB_OK | MB_ICONWARNING);
 }
 
@@ -1154,7 +1160,7 @@ void App::OpenDataFolder() {
     if (dataDir.empty()) return;
     const HINSTANCE result = ShellExecuteW(nullptr, L"open", dataDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        const std::wstring text = L"无法打开数据文件夹：\n" + dataDir;
+        const std::wstring text = i18n::Tr(L"无法打开数据文件夹：\n", L"Cannot open data folder:\n") + dataDir;
         ui::ShowMessage(manager && IsWindowVisible(manager) ? manager : nullptr, text.c_str(),
                     kAppName, MB_OK | MB_ICONWARNING);
     }
@@ -1164,21 +1170,21 @@ void App::ShowAppMenu(HWND owner, POINT pt) {
     if (!owner) owner = controller;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, CMD_OPEN_MANAGER, L"打开提醒管理");
-    AppendMenuW(menu, MF_STRING, CMD_NEW_REMINDER, L"新建提醒");
-    AppendMenuW(menu, MF_STRING, CMD_APPEARANCE, L"外观设置…");
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_MANAGER, i18n::Tr(L"打开提醒管理", L"Manager"));
+    AppendMenuW(menu, MF_STRING, CMD_NEW_REMINDER, i18n::Tr(L"新建提醒", L"New reminder"));
+    AppendMenuW(menu, MF_STRING, CMD_APPEARANCE, i18n::Tr(L"外观设置…", L"Appearance..."));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (data.settings.widgetVisible ? MF_CHECKED : 0),
-                CMD_TOGGLE_WIDGET, L"显示桌面挂件");
+                CMD_TOGGLE_WIDGET, i18n::Tr(L"显示桌面挂件", L"Show widget"));
     AppendMenuW(menu, MF_STRING | (data.settings.widgetTopmost ? MF_CHECKED : 0),
-                CMD_TOGGLE_TOPMOST, L"挂件始终置顶");
+                CMD_TOGGLE_TOPMOST, i18n::Tr(L"挂件始终置顶", L"Always on top"));
     AppendMenuW(menu, MF_STRING | (data.settings.soundEnabled ? MF_CHECKED : 0),
-                CMD_TOGGLE_SOUND, L"提醒提示音");
+                CMD_TOGGLE_SOUND, i18n::Tr(L"提醒提示音", L"Sound"));
     AppendMenuW(menu, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : 0),
-                CMD_TOGGLE_AUTOSTART, L"开机自动启动");
-    AppendMenuW(menu, MF_STRING, CMD_OPEN_DATA_FOLDER, L"打开数据文件夹");
+                CMD_TOGGLE_AUTOSTART, i18n::Tr(L"开机自动启动", L"Auto-start"));
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_DATA_FOLDER, i18n::Tr(L"打开数据文件夹", L"Data folder"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    const std::wstring exitLabel = std::wstring(L"退出 ") + kAppName;
+    const std::wstring exitLabel = std::wstring(i18n::Tr(L"退出 ", L"Exit ")) + kAppName;
     AppendMenuW(menu, MF_STRING, CMD_EXIT, exitLabel.c_str());
     SetMenuDefaultItem(menu, CMD_OPEN_MANAGER, FALSE);
 
@@ -1247,13 +1253,13 @@ void App::UpdateTrayTip() {
 
     std::wstring tip;
     if (overdue > 0) {
-        tip = std::wstring(kAppName) + L" · " + std::to_wstring(overdue) + L" 条已到时间";
+        tip = std::wstring(kAppName) + L" · " + std::to_wstring(overdue) + i18n::Tr(L" 条已到时间", L" due");
     } else if (next) {
         tip = std::wstring(kAppName) + L" · " + model::FormatDateText(next->due, now) + L"  " + next->title;
     } else if (undated > 0) {
-        tip = std::wstring(kAppName) + L" · " + std::to_wstring(undated) + L" 条待办";
+        tip = std::wstring(kAppName) + L" · " + std::to_wstring(undated) + i18n::Tr(L" 条待办", undated == 1 ? L" to-do" : L" to-dos");
     } else {
-        tip = std::wstring(kAppName) + L" · 暂无待提醒事项";
+        tip = std::wstring(kAppName) + i18n::Tr(L" · 暂无待提醒事项", L" · No pending reminders");
     }
     if (tip.size() > 120) tip = tip.substr(0, 119) + L"…";
     if (tip == lastTrayTip) return;

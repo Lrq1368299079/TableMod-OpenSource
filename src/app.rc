@@ -16,6 +16,7 @@ BEGIN
     CONTROL "", IDC_BG_GREEN,      "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
     CONTROL "", IDC_BG_BLUE,       "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
     PUSHBUTTON "微软雅黑 UI", IDC_UI_FONT, 0, 0, 0, 0, BS_OWNERDRAW
+    PUSHBUTTON "中文", IDC_UI_LANGUAGE, 0, 0, 0, 0, BS_OWNERDRAW
     PUSHBUTTON "恢复默认", IDC_RESET_APPEARANCE, 0, 0, 0, 0, BS_OWNERDRAW
     PUSHBUTTON "取消", IDCANCEL, 0, 0, 0, 0, BS_OWNERDRAW
     PUSHBUTTON "保存设置", IDOK, 0, 0, 0, 0, BS_OWNERDRAW
@@ -32,9 +33,16 @@ BEGIN
     DEFPUSHBUTTON "确定", IDOK, 192, 60, 53, 20
 END
 
+IDD_ENGLISH_CALENDAR DIALOGEX 0, 0, 123, 123
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_BORDER | WS_CLIPCHILDREN
+CAPTION "Select date"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+END
+
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,3,0,0
-PRODUCTVERSION 1,3,0,0
+FILEVERSION 1,4,0,0
+PRODUCTVERSION 1,4,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -46,13 +54,13 @@ BEGIN
         BLOCK "080404b0"
         BEGIN
             VALUE "CompanyName", "TableMod"
-            VALUE "FileDescription", "TableMod - 低消耗桌面提醒事项"
-            VALUE "FileVersion", "1.3.0"
+            VALUE "FileDescription", "TableMod - Desktop reminders"
+            VALUE "FileVersion", "1.4.0"
             VALUE "InternalName", "TableMod"
             VALUE "LegalCopyright", "Copyright (C) 2026"
-            VALUE "OriginalFilename", "TableMod.exe"
+            VALUE "OriginalFilename", "TableMod v1.4.0.exe"
             VALUE "ProductName", "TableMod"
-            VALUE "ProductVersion", "1.3.0"
+            VALUE "ProductVersion", "1.4.0"
         END
     END
     BLOCK "VarFileInfo"

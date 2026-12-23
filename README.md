@@ -2,11 +2,19 @@
 
 [简体中文](#简体中文) · [English](#english)
 
+[MIT License](LICENSE) · [Privacy Policy / 隐私政策 & 卸载](docs/PRIVACY.md) · [Code signing policy / 代码签名政策](docs/CODE_SIGNING.md)
+
 ## 简体中文
 
 一个面向 **Windows 11** 的原生低消耗桌面提醒事项应用：桌面挂件常驻显示目标日期、事项与倒计时，并可按选择的提前量弹出提醒。使用 C++20 / Win32 编写，单文件 exe、无需安装、无 Electron / WebView / .NET 运行时，完全离线运行。
 
-当前版本 **V1.3.0**（2026-12-21）。[下载 V1.3.0](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/tag/v1.3.0)
+当前版本 **V1.4.0**（2026-12-23）。[下载 V1.4.0](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/tag/v1.4.0)
+
+**V1.4.0 新增功能**：外观设置新增「界面语言」选项。选择中文或 English 后，可在外观窗口及挂件预览中查看草稿效果；点击「保存设置」应用至挂件、管理器、编辑器、菜单和提醒弹窗。语言偏好随本地设置保存，既有提醒标题和备注原样保留。英文日期使用 Mon–Sun、Jan–Dec 等简称；窗口尺寸、布局和原有主题不随语言切换而改变。
+
+新增：新建提醒顶部的「一句话添加提醒」。输入「明天提醒我十点交作业」或「每周五早上八点提醒我上课」，点击「识别」或按 Enter，软件离线提取事项、日期、时间和重复周期，默认到点提醒。核对或修改预填表单后再保存；不自动创建数据。中英文均可输入，语言设置仅决定界面提示。
+
+输入示例仅在框内以占位文字显示；框下状态区域在识别前留空，识别后显示结果。
 
 V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高窗口边缘与小字号文字的辨识度。
 
@@ -18,9 +26,9 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
 
 ### 快速开始
 
-1. 从 [GitHub Releases](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/latest) 下载 Windows x64 便携包，解压后双击 `TableMod v1.3.0.exe`，无需安装。
+1. 从 [GitHub Releases](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/latest) 下载 Windows x64 便携包，解压后双击 `TableMod v1.4.0.exe`，无需安装。
 2. 默认在桌面右下角出现挂件，托盘显示「TableMod」图标。
-3. 点击挂件的 **＋ 新建** 或 **新建第一条提醒**，填写事项、目标日期与时间、重复周期、提前提醒量即可。V1.3.0 中，可在「目标日期与时间」右侧勾选 **未定日期**，仅填写事项和可选备注。
+3. 点击挂件的 **＋ 新建** 或 **新建第一条提醒**，使用一句话输入后点击「识别」或按 Enter，也可手动填写；核对后保存。勾选 **未定日期** 可仅记录待办。
 4. 关闭管理窗口后挂件仍会运行。要彻底退出，请使用托盘或挂件右键菜单里的 **退出 TableMod**。
 
 > 未签名的本地构建 exe 可能触发 Windows SmartScreen 首次提示，这是 Windows 对未知发布者的常规提示。应用不需要管理员权限，不联网，仅写入本地数据目录（默认 `%APPDATA%\TableMod`；不可写时自动回退）与（可选）当前用户开机启动项。
@@ -38,12 +46,15 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
 | 圆角半径 | 0–64 px，0 为直角 | 18 px |
 | 背景颜色 | R、G、B 分别输入 0–255，或拖动滑块 | RGB（245，241，233） |
 | 应用字体 | 已安装、可用的常见中英文字体及其他中文字体 | 微软雅黑 UI |
+| 界面语言 | 中文 / English，预览后保存生效 | 中文 |
 
 挂件宽高不再需要数值输入。鼠标移到边缘或圆角边沿时会显示对应的拉伸光标，按住左键拖动，释放后自动保存尺寸和位置。左右拉伸保留自动高度状态；上下拉伸实际改变高度时自动切换到固定高度，可在外观设置中重新勾选 **自动高度** 并保存。直接拉伸会即时生效，外观设置的取消按钮仅撤销尚未保存的设置，不会撤销已经完成的拉伸操作。挂件尺寸跟随 Windows 显示缩放，并受屏幕工作区和最小、最大尺寸限制。点击 **恢复默认** 后再保存，会重置挂件外观和应用字体，但不修改提醒内容。
 
 字体选择后，右侧挂件立即预览；保存后应用到挂件、管理、编辑、外观、提醒弹窗及应用菜单，重启后保留。TableMod 品牌图标和字标保持原有样式。若保存的字体不可用，则回退到微软雅黑 UI。Windows 绘制的标题栏、托盘提示和弹出的系统日历仍由系统控制；日期与时间输入框及选择按钮使用与软件一致的圆角、暖色样式。
 
 ![宋体预览示例](docs/screenshots/font-preview.png)
+
+![英文外观设置](docs/screenshots/language-en.png)
 
 ### 界面预览
 
@@ -54,6 +65,10 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
 | 到点前弹窗 | 已完成列表 |
 | --- | --- |
 | ![提醒弹窗](docs/screenshots/popup.png) | ![已完成](docs/screenshots/manager-completed.png) |
+
+| 中文一句话提醒 | English Quick entry |
+| --- | --- |
+| ![中文一句话提醒](docs/screenshots/quick-entry-zh.png) | ![English Quick entry](docs/screenshots/quick-entry-en.png) |
 
 | 空挂件 |
 | --- |
@@ -69,6 +84,7 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
   - 左键按住空白处拖动挂件；右键弹出通用菜单（新建、管理、显示/置顶/提示音/开机自启、打开数据文件夹、退出）。
 - **提醒事项**
   - 标题（必填，最多 100 字）、备注（可选，最多 500 字）、目标日期与时间。
+  - 一句话添加提醒：支持双语本地规则、明确日期及时间、每天、工作日、指定星期的每周重复；确认后保存，失败不改原字段。不支持任意复杂语句。
   - V1.3.0 的 **未定日期** 待办会出现在管理窗口的「待处理」列表和桌面挂件中，排在有日期的提醒之后，受挂件显示容量限制。待办无倒计时、重复和提醒弹窗，可完成、恢复或在编辑时添加日期。
   - 重复周期：不重复、每天、工作日、每周、每月。
   - **提前提醒量**：到点提醒、提前 5 / 15 / 30 分钟、提前 1 / 2 小时、提前 1 天。
@@ -97,15 +113,15 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
 - 没有常驻轮询循环：控制器以 **单次定时器** 唤醒，唤醒时间取「下一个提醒触发点 / 稍后提醒到点 / 重复周期推进点 / 下一分钟边界」的最小值，上限 60 秒；空闲时大约每分钟只醒来一次。
 - 不使用逐帧动画；弹窗、挂件、管理页和编辑页只在数据变化、鼠标悬停或分钟边界时重绘。
 - 弹窗仅在需要时创建；不驻留多余的渲染进程或 WebView 进程。
-- 以下为 V1.2.0 确认时的 Windows 11、96 DPI 短时空闲采样记录。
+- 以下为 V1.4.0 确认时在 Windows 11、96 DPI、隔离空数据目录的 5 秒空闲采样记录。
 
 | 指标 | 实测 |
 | --- | --- |
-| 工作集（Working Set） | 约 **21.5 MB** |
-| 私有内存（Private Bytes） | 约 **3.66 MB** |
+| 工作集（Working Set） | 约 **25.96 MB** |
+| 私有内存（Private Bytes） | 约 **4.13 MB** |
 | 空闲线程数 | 11 |
 | 连续 5 秒 CPU 时间增量 | **0 秒**（计时分辨率下未增长） |
-| 启动后总 CPU 时间 | 约 0.016 秒 |
+| 启动后总 CPU 时间 | 约 0.047 秒 |
 
 > 资源占用随 Windows 版本、DPI、主题、字体与是否有弹窗/管理页打开而变化；以上仅为本次测试机的短时采样值，并非长期性能测试。
 
@@ -126,6 +142,7 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
 
 ### 版本
 
+- 1.4.0 —— 中英文界面切换、英文控件居中、英文日历、离线一句话添加提醒及具体星期重复设置。
 - 1.3.0 —— 新增未定日期待办。改善管理窗口的文字对齐、窗口轮廓及小字对比度，沿用现有字体和圆角主题。
 - 1.2.2 —— 改用当前用户启动文件夹登记自启，并为权限受限的启动方式提供 Windows 设置入口。
 - 1.2.1 —— 修复首次启动或重复打开时已启用的桌面挂件被其他窗口遮住的问题。
@@ -137,17 +154,23 @@ V1.3.0 新增未定日期待办，调整提醒管理页文字对齐，并提高�
 
 ## English
 
-TableMod is a lightweight native desktop reminder app for **Windows 11**. Its desktop widget shows upcoming dates, tasks, and countdowns, and the app can notify you before a deadline. Built with C++20 and Win32, it runs offline as a portable executable. The app interface is in Simplified Chinese.
+TableMod is a lightweight native desktop reminder app for **Windows 11**. Its desktop widget shows upcoming dates, tasks, and countdowns, and the app can notify you before a deadline. Built with C++20 and Win32, it runs offline as a portable executable. The interface supports Simplified Chinese and English.
 
-Current version **V1.3.0** (2026-12-21). [Download V1.3.0](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/tag/v1.3.0)
+Current version **V1.4.0** (2026-12-23). [Download V1.4.0](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/tag/v1.4.0)
+
+**New in V1.4.0:** Select Chinese or English under Appearance → Language, preview the draft, and save to apply it across the widget, manager, editor, menus and reminder pop-ups. The preference is stored locally; reminder titles and notes remain unchanged. Compact dates use Mon–Sun and Jan–Dec, without resizing the existing main windows or changing their theme.
+
+V1.4.0 adds **Quick entry** to the new reminder window. Enter “Remind me to submit homework tomorrow at 10 am” or “Every Friday at 8 am remind me to attend class”, then select Fill fields or press Enter. Supported Chinese and English sentences are parsed locally into editable fields, with an on-time alert by default. Review and save explicitly; no reminder is created by parsing alone.
+
+The example appears only as placeholder text inside the input; feedback below it appears after parsing.
 
 V1.3.0 adds undated to-dos, aligns reminder manager controls, and improves the clarity of window outlines and small text. [Interface screenshots](#界面预览)
 
 ### Quick start
 
-1. Download the Windows x64 portable ZIP, extract it, and open `TableMod v1.3.0.exe`. [GitHub Releases](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/latest)
+1. Download the Windows x64 portable ZIP, extract it, and open `TableMod v1.4.0.exe`. [GitHub Releases](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/latest)
 2. The widget appears in the lower-right corner of the primary display, and the TableMod icon appears in the system tray.
-3. Click **New** (＋ 新建) or **Create your first reminder** (新建第一条提醒). Enter a title, date and time, repeat pattern, and advance notice. To add a to-do without a deadline, select **No date** (未定日期) next to the date and time heading.
+3. Click **New** or **Create your first reminder**. Enter a sentence in Quick entry and choose Fill fields or press Enter, then review and save; manual entry remains available. Select **No date** for an undated to-do.
 4. The widget keeps running after the manager closes. To quit, right-click the widget or tray icon and select **Exit TableMod** (退出 TableMod).
 
 > Windows SmartScreen may show an unknown-publisher prompt when you first launch an unsigned build. TableMod runs with standard user permissions and stores its data locally.
@@ -163,14 +186,16 @@ Open **Appearance** (外观) from the widget header, or choose **Appearance Sett
 | Corner radius | 0–64 px, with 0 for square corners | 18 px |
 | Background | Set R, G, and B to values from 0 to 255 | RGB (245, 241, 233) |
 | App font | Choose an available installed font | Microsoft YaHei UI |
+| Language | Chinese or English, applied on Save | Chinese |
 
 Dragging the widget edges resizes it immediately. Releasing the mouse saves its size and position. A width change preserves automatic height, while a height change switches to fixed height. Re-enable **Automatic Height** (自动高度) in Appearance Settings when needed. Widget dimensions follow Windows scaling and fit within the display work area. **Restore Defaults** (恢复默认) resets the appearance and font when saved.
 
-The chosen font is previewed live and applied to the app's windows and menus when saved. Microsoft YaHei UI is the fallback when the saved font is unavailable. The brand keeps its own typeface. Windows draws the title bars, tray tooltip, and calendar pop-up. [Appearance screenshots](#挂件外观)
+The chosen font is previewed live and applied to the app's windows and menus when saved. Microsoft YaHei UI is the fallback when the saved font is unavailable. The brand keeps its own typeface. Windows draws title bars and system UI; the English date pop-up is localized within TableMod. [Appearance screenshots](#挂件外观)
 
 ### Features
 
 - **Desktop widget.** See the current time and date, upcoming reminders, countdowns, repeat patterns, advance notice, and undated to-dos. Drag a blank area to move it, click a reminder to edit it, and use **Always on Top** (置顶) or **Manage All** (管理全部) from the widget.
+- **Quick entry.** Local bilingual rules recognize explicit dates and times, daily, weekday and weekly schedules on a named day. Review the populated form before saving; unsupported sentences do not overwrite existing fields.
 - **Reminders and to-dos.** Titles are required and limited to 100 characters. Notes are optional and limited to 500 characters. Dated reminders can repeat daily, on weekdays, weekly, or monthly. A reminder set for the 31st skips months that end sooner. Advance notice can be set to on time, 5, 15, or 30 minutes, 1 or 2 hours, or 1 day beforehand. The editor previews when the notification will appear.
 - **Undated to-dos.** To-dos appear in the manager and widget after dated reminders. The widget shows as many items as fit. To-dos have no countdown, repeat pattern, or notification. You can add a date later, complete the to-do, or restore it from the completed list.
 - **Notifications.** A reminder pop-up leaves keyboard focus where it is. Choose **Dismiss** (知道了), **Snooze 10 Minutes** (稍后 10 分钟), or **Complete** (完成). Simultaneous alerts are shown in order. Completing a recurring reminder advances its schedule. A missed one-time alert is shown once, and recurring alerts catch up for up to 24 hours before advancing to the next occurrence.
@@ -181,13 +206,13 @@ The chosen font is previewed live and applied to the app's windows and menus whe
 
 The executable statically links the C runtime. It uses a one-shot timer for the next due alert, snooze, repeat update, or minute boundary. The widget and dialogs repaint on data changes, hover, or the minute tick. Notification windows are created on demand.
 
-| V1.2.0 idle sample on Windows 11, 96 DPI | Observed |
+| V1.4.0 idle sample on Windows 11, 96 DPI | Observed |
 | --- | --- |
-| Working set | About 21.5 MB |
-| Private bytes | About 3.66 MB |
+| Working set | About 25.96 MB |
+| Private bytes | About 4.13 MB |
 | Idle threads | 11 |
 | CPU time increase over 5 seconds | 0 seconds at the measurement resolution |
-| CPU time after launch | About 0.016 seconds |
+| CPU time after launch | About 0.047 seconds |
 
 Resource use varies with Windows version, display scaling, theme, font, and which windows are open. These figures describe a short idle sample.
 
@@ -202,6 +227,7 @@ The build instructions, tests, and verification records are maintained in Chines
 
 ### Version history
 
+- **1.4.0** adds Chinese/English UI, English alignment and calendar, offline quick entry, and named-weekday recurrence labels.
 - **1.3.0** adds undated to-dos, aligns manager controls, and improves window outlines and small-text contrast.
 - **1.2.2** registers sign-in startup through the current user's Startup folder and provides a Windows settings entry when access is restricted.
 - **1.2.1** brings the enabled widget forward on first or repeated launch when another window covers it.
@@ -214,6 +240,6 @@ The build instructions, tests, and verification records are maintained in Chines
 
 ### Open-source distribution
 
-This public snapshot preserves the historical release source. The original unsigned executable is redistributed without modification. See the [MIT License](LICENSE) and [third-party notices](docs/THIRD_PARTY_NOTICES.md).
+This independent public repository contains the reviewed source for confirmed releases. The V1.4.0 Windows x64 executable is unsigned; no SignPath approval or signature is claimed. The public source ZIP corresponds to the public version tag. See the [MIT License](LICENSE) and [third-party notices](docs/THIRD_PARTY_NOTICES.md).
 
 [Privacy policy](docs/PRIVACY.md) | [Code signing policy](docs/CODE_SIGNING.md)

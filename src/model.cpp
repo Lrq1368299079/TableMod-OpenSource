@@ -11,6 +11,7 @@
 #include <ctime>
 #include <cwchar>
 #include <random>
+#include <regex>
 
 namespace model {
 
@@ -136,12 +137,212 @@ Repeat RepeatFromKey(std::wstring_view key) {
 
 std::wstring RepeatLabel(Repeat repeat) {
     switch (repeat) {
-        case Repeat::Daily: return L"每天";
-        case Repeat::Weekdays: return L"工作日";
-        case Repeat::Weekly: return L"每周";
-        case Repeat::Monthly: return L"每月";
-        default: return L"不重复";
+        case Repeat::Daily: return i18n::Tr(L"每天", L"Daily");
+        case Repeat::Weekdays: return i18n::Tr(L"工作日", L"Weekdays");
+        case Repeat::Weekly: return i18n::Tr(L"每周", L"Weekly");
+        case Repeat::Monthly: return i18n::Tr(L"每月", L"Monthly");
+        default: return i18n::Tr(L"不重复", L"None");
     }
+}
+
+std::wstring ScheduledRepeatLabel(Repeat repeat, int64_t due) {
+    LocalDateTime dt{};
+    if (repeat != Repeat::Weekly || !LocalFromEpoch(due, dt)) return RepeatLabel(repeat);
+    // WeekdayLabel already follows the display language.
+    return std::wstring(i18n::Tr(L"每", L"Every ")) + WeekdayLabel(dt.weekday);
+}
+
+namespace {
+
+int ChineseNumber(const std::wstring& s) {
+    if (s.empty()) return -1;
+    if (s.size() <= 2 && s.find_first_not_of(L"0123456789") == std::wstring::npos)
+        return std::stoi(s);
+    const auto digit = [](wchar_t c) -> int {
+        const std::wstring digits = L"零一二三四五六七八九";
+        if (c == L'两') return 2;
+        const auto p = digits.find(c);
+        return p == std::wstring::npos ? -1 : static_cast<int>(p);
+    };
+    if (s.size() == 1) return s[0] == L'十' ? 10 : digit(s[0]);
+    const size_t ten = s.find(L'十');
+    if (ten == std::wstring::npos) {
+        if (s.size() == 2 && digit(s[0]) == 0) return digit(s[1]);
+        return -1;
+    }
+    if (ten > 1 || s.size() > ten + 2) return -1;
+    const int tens = ten == 0 ? 1 : digit(s[0]);
+    const int units = ten + 1 == s.size() ? 0 : digit(s[ten + 1]);
+    return tens > 0 && units >= 0 ? tens * 10 + units : -1;
+}
+
+struct QuickDate {
+    int offset = 0, weekday = -1;
+    Repeat repeat = Repeat::None;
+    bool exact = false;
+    int year = 0, month = 0, day = 0;
+};
+
+bool ParseQuickDate(const std::wstring& date, QuickDate& result) {
+    const auto s = ToLowerAscii(date);
+    if (s == L"今天" || s == L"today") return true;
+    if (s == L"明天" || s == L"tomorrow") { result.offset = 1; return true; }
+    if (s == L"后天" || s == L"the day after tomorrow") { result.offset = 2; return true; }
+    if (s == L"每天" || s == L"every day" || s == L"daily") { result.repeat = Repeat::Daily; return true; }
+    if (s == L"工作日" || s == L"每个工作日" || s == L"weekdays" || s == L"every weekday") {
+        result.repeat = Repeat::Weekdays; return true;
+    }
+    static const std::wregex iso(LR"(\d{4}-\d{1,2}-\d{1,2})");
+    if (std::regex_match(s, iso)) {
+        const size_t p = s.find(L'-', 5);
+        result.year = std::stoi(s.substr(0, 4));
+        result.month = std::stoi(s.substr(5, p - 5));
+        result.day = std::stoi(s.substr(p + 1));
+        result.exact = true;
+        return result.year >= 1970 && result.year <= 2999 && result.month >= 1 && result.month <= 12 &&
+               result.day >= 1 && result.day <= DaysInMonth(result.year, result.month);
+    }
+    std::wstring weekday = s;
+    if (weekday.starts_with(L"每")) {
+        result.repeat = Repeat::Weekly; weekday.erase(0, 1);
+    } else if (weekday.starts_with(L"every ")) {
+        result.repeat = Repeat::Weekly; weekday.erase(0, 6);
+    }
+    for (const auto* prefix : {L"星期", L"周"}) {
+        if (weekday.starts_with(prefix)) {
+            weekday.erase(0, wcslen(prefix));
+            const auto p = std::wstring(L"日一二三四五六").find(weekday);
+            if (weekday == L"天") result.weekday = 0;
+            else if (weekday.size() == 1 && p != std::wstring::npos) result.weekday = static_cast<int>(p);
+            return result.weekday >= 0;
+        }
+    }
+    const wchar_t* names[] = {L"sunday", L"monday", L"tuesday", L"wednesday", L"thursday", L"friday", L"saturday"};
+    for (int i = 0; i < 7; ++i) {
+        if (weekday == names[i] || weekday == std::wstring(names[i]).substr(0, 3)) {
+            result.weekday = i; return true;
+        }
+    }
+    return false;
+}
+
+bool ParseQuickClock(const std::wstring& clock, int& hour, int& minute) {
+    static const std::wregex zh(LR"(^(凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*([0-9零一二两三四五六七八九十]{1,3})(?:[点時时](半|[0-9零一二两三四五六七八九十]{1,3}分?)?|[:：]([0-9]{1,2}))$)");
+    static const std::wregex en(LR"(^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$)", std::regex::icase);
+    std::wsmatch m;
+    minute = 0;
+    if (std::regex_match(clock, m, zh)) {
+        hour = ChineseNumber(m[2].str());
+        auto mins = m[3].str();
+        if (mins == L"半") minute = 30;
+        else if (!mins.empty()) {
+            if (mins.back() == L'分') mins.pop_back();
+            minute = ChineseNumber(mins);
+        } else if (m[4].matched) minute = std::stoi(m[4].str());
+        const auto period = m[1].str();
+        if (!period.empty()) {
+            if (hour < 1 || hour > 12) return false;
+            if ((period == L"晚上" || period == L"傍晚") && hour == 12) return false; // ambiguous midnight
+            if (period == L"下午" || period == L"傍晚" || period == L"晚上" || period == L"中午") {
+                if (hour != 12) hour += 12;
+            } else if (hour == 12) hour = 0;
+        }
+    } else if (std::regex_match(clock, m, en)) {
+        hour = std::stoi(m[1].str());
+        if (m[2].matched) minute = std::stoi(m[2].str());
+        const auto period = ToLowerAscii(m[3].str());
+        if (!period.empty()) {
+            if (hour < 1 || hour > 12) return false;
+            hour = hour % 12 + (period == L"pm" ? 12 : 0);
+        } else if (!m[2].matched) return false; // require am/pm or HH:mm in English
+    } else return false;
+    return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
+} // namespace
+
+QuickParseResult ParseQuickReminder(std::wstring_view sentence, int64_t now, Reminder& draft) {
+    using Result = QuickParseResult;
+    const std::wstring original = Trim(sentence);
+    std::wstring s = original;
+    // Normalize common full-width input for matching, not for the task title.
+    for (auto& c : s) {
+        if (c >= L'０' && c <= L'９') c = static_cast<wchar_t>(L'0' + c - L'０');
+        else if (c == L'：') c = L':';
+        else if (c == L'　') c = L' ';
+    }
+    if (s.empty() || s.size() > 300 || s.find_first_of(L"\r\n") != std::wstring::npos) return Result::Unrecognized;
+    // Match only complete, supported sentence forms. Keep the task text verbatim,
+    // including case and spaces, rather than removing time-like words globally.
+    static const std::wstring dateZh = LR"((今天|明天|后天|每天|每个工作日|工作日|每?(?:星期|周)[一二三四五六日天]|\d{4}-\d{1,2}-\d{1,2}))";
+    static const std::wstring clockZh = LR"(((?:凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*[0-9零一二两三四五六七八九十]{1,3}(?:[点時时](?:半|[0-9零一二两三四五六七八九十]{1,3}分?)?|[:：][0-9]{1,2})))";
+    static const std::wstring dateEn = LR"((the day after tomorrow|tomorrow|today|every day|daily|every weekday|weekdays|(?:every )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)|\d{4}-\d{1,2}-\d{1,2}))";
+    static const std::wstring clockEn = LR"((\d{1,2}(?::\d{2})?(?:\s*(?:am|pm))?))";
+    static const std::wstring marker = LR"(\s*[,，]?\s*(?:提醒我\s*)?)";
+    // Record the explicit delimiter after the clock so a number at the
+    // beginning of a task is allowed when it cannot be part of the clock.
+    static const std::wregex zh(L"^" + marker + dateZh + marker + clockZh +
+                               LR"(\s*([,，]?\s*提醒我\s*|[,，]\s*)?(.+)$)");
+    static const std::wregex enFront(L"^(?:remind me (?:to )?)?(?:on )?" + dateEn + L"\\s+(?:at\\s+)?" + clockEn + L"\\s+(?:remind me (?:to )?|to )?(.+)$", std::regex::icase);
+    static const std::wregex enFrontReverse(L"^remind me (?:at )?" + clockEn + L"\\s+(?:on )?" + dateEn + L"\\s+(?:to )?(.+)$", std::regex::icase);
+    static const std::wregex enBack(L"^remind me (?:to )?(.+?)\\s+(?:on\\s+)?" + dateEn + L"\\s+(?:at\\s+)?" + clockEn + L"$", std::regex::icase);
+    static const std::wregex enBackReverse(L"^remind me (?:to )?(.+?)\\s+at\\s+" + clockEn + L"\\s+" + dateEn + L"$", std::regex::icase);
+    std::wsmatch m;
+    std::wstring date, clock, title;
+    const auto task = [&](int group) { return Trim(original.substr(m.position(group), m.length(group))); };
+    bool undelimitedZh = false;
+    if (std::regex_match(s, m, zh)) {
+        date = m[1].str(); clock = m[2].str(); title = task(4); undelimitedZh = !m[3].matched;
+    } else if (std::regex_match(s, m, enFront)) {
+        date = m[1].str(); clock = m[2].str(); title = task(3);
+    } else if (std::regex_match(s, m, enFrontReverse)) {
+        clock = m[1].str(); date = m[2].str(); title = task(3);
+    } else if (std::regex_match(s, m, enBack)) {
+        title = task(1); date = m[2].str(); clock = m[3].str();
+    } else if (std::regex_match(s, m, enBackReverse)) {
+        title = task(1); clock = m[2].str(); date = m[3].str();
+    } else return Result::Unrecognized;
+    const auto lowerTitle = ToLowerAscii(title);
+    if (title.empty() || title.size() > 100 || title == L"提醒我" ||
+        lowerTitle == L"remind me" || lowerTitle == L"to" || lowerTitle == L"am" || lowerTitle == L"pm" ||
+        lowerTitle == L"remind me to") return Result::InvalidTitle;
+    // Reject an incomplete/overflowing Chinese time token instead of treating
+    // its leftover numeric text as the reminder title.
+    if (undelimitedZh && !title.empty() &&
+        std::wstring(L"0123456789０１２３４５６７８９零一二两三四五六七八九十半分点時时:：").find(title[0]) != std::wstring::npos)
+        return Result::Unrecognized;
+    QuickDate spec;
+    int hour = 0, minute = 0;
+    if (!ParseQuickDate(date, spec) || !ParseQuickClock(clock, hour, minute)) return Result::InvalidTime;
+    LocalDateTime dt{};
+    if (!LocalFromEpoch(now, dt)) return Result::InvalidTime;
+    if (spec.exact) { dt.year = spec.year; dt.month = spec.month; dt.day = spec.day; }
+    else if (spec.weekday >= 0) dt.day += (spec.weekday - dt.weekday + 7) % 7;
+    else dt.day += spec.offset;
+    dt.hour = hour; dt.minute = minute; dt.second = 0;
+    // Check the date separately (including month/year rollover) before
+    // converting the requested clock, so DST gaps cannot silently shift it.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        LocalDateTime noon = dt; noon.hour = 12; noon.minute = 0;
+        LocalDateTime day{};
+        if (!LocalFromEpoch(EpochFromLocal(noon), day)) return Result::InvalidTime;
+        dt.year = day.year; dt.month = day.month; dt.day = day.day;
+        const int64_t due = EpochFromLocal(dt);
+        LocalDateTime actual{};
+        if (!LocalFromEpoch(due, actual) || !SameDate(actual, dt) || actual.hour != hour || actual.minute != minute)
+            return Result::InvalidTime;
+        const bool weekdayAllowed = spec.repeat != Repeat::Weekdays || (actual.weekday >= 1 && actual.weekday <= 5);
+        if (due > now && weekdayAllowed) {
+            Reminder result;
+            result.title = title; result.due = due; result.repeat = spec.repeat; result.leadMinutes = 0;
+            draft = std::move(result);
+            return Result::Ok;
+        }
+        if (spec.weekday >= 0) dt.day += 7;
+        else if (spec.repeat == Repeat::Daily || spec.repeat == Repeat::Weekdays) ++dt.day;
+        else return Result::PastTime;
+    }
+    return Result::InvalidTime;
 }
 
 bool IsRepeating(const Reminder& reminder) {
@@ -168,17 +369,28 @@ bool IsValidLead(int minutes) {
 }
 
 std::wstring LeadLabel(int minutes) {
-    if (minutes <= 0) return L"准时";
-    if (minutes % 1440 == 0) return L"提前 " + Num(minutes / 1440) + L" 天";
-    if (minutes % 60 == 0) return L"提前 " + Num(minutes / 60) + L" 小时";
-    if (minutes > 60) {
-        return L"提前 " + Num(minutes / 60) + L" 小时 " + Num(minutes % 60) + L" 分钟";
+    if (i18n::English() && minutes > 0) {
+        const int days = minutes / 1440, hours = minutes % 1440 / 60, mins = minutes % 60;
+        std::wstring label;
+        auto append = [&](int value, const wchar_t* unit) {
+            if (!value) return;
+            if (!label.empty()) label += L" ";
+            label += Num(value) + unit;
+        };
+        append(days, L"d"); append(hours, L"h"); append(mins, L" min");
+        return label + L" early";
     }
-    return L"提前 " + Num(minutes) + L" 分钟";
+    if (minutes <= 0) return i18n::Tr(L"准时", L"On time");
+    if (minutes % 1440 == 0) return L"提前 " + Num(minutes / 1440) + i18n::Tr(L" 天", L"d");
+    if (minutes % 60 == 0) return L"提前 " + Num(minutes / 60) + i18n::Tr(L" 小时", L"h");
+    if (minutes > 60) {
+        return L"提前 " + Num(minutes / 60) + L" 小时 " + Num(minutes % 60) + i18n::Tr(L" 分钟", L" min");
+    }
+    return L"提前 " + Num(minutes) + i18n::Tr(L" 分钟", L" min");
 }
 
 std::wstring LeadOptionLabel(int minutes) {
-    if (minutes <= 0) return L"到点提醒";
+    if (minutes <= 0) return i18n::Tr(L"到点提醒", L"On time");
     return LeadLabel(minutes);
 }
 
@@ -280,10 +492,17 @@ std::wstring Pad2(int value) {
     return std::wstring(buf);
 }
 
+std::wstring MonthLabel(int month) {
+    static const wchar_t* names[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+    if (month < 1 || month > 12) return L"";
+    return i18n::English() ? std::wstring(names[month - 1]) : Num(month) + L"月";
+}
+
 std::wstring WeekdayLabel(int weekday) {
     static const wchar_t* kNames[] = {L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
     if (weekday < 0 || weekday > 6) return L"";
-    return kNames[weekday];
+    static const wchar_t* en[] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
+    return i18n::English() ? en[weekday] : kNames[weekday];
 }
 
 std::wstring FormatClock(int64_t epoch) {
@@ -298,9 +517,14 @@ std::wstring FormatDateText(int64_t epoch, int64_t now) {
     if (!LocalFromEpoch(now, n)) return FormatFullDateTime(epoch);
     const int64_t diff = DateSerial(t) - DateSerial(n);
     const std::wstring clock = Pad2(t.hour) + L":" + Pad2(t.minute);
-    if (diff == 0) return L"今天 " + clock;
-    if (diff == 1) return L"明天 " + clock;
-    if (diff == 2) return L"后天 " + clock;
+    if (diff == 0) return i18n::Tr(L"今天 ", L"Today ") + clock;
+    if (diff == 1) return i18n::Tr(L"明天 ", L"Tomorrow ") + clock;
+    if (diff == 2) return i18n::Tr(L"后天 ", L"In 2 days ") + clock;
+    if (i18n::English()) {
+        const std::wstring date = MonthLabel(t.month) + L" " + Num(t.day);
+        return (t.year == n.year ? date : Num(t.year) + L"-" + Pad2(t.month) + L"-" + Pad2(t.day)) +
+            L" " + WeekdayLabel(t.weekday) + L" " + clock;
+    }
     if (t.year == n.year) {
         return Num(t.month) + L"月" + Num(t.day) + L"日 " + WeekdayLabel(t.weekday) + L" " + clock;
     }
@@ -310,6 +534,8 @@ std::wstring FormatDateText(int64_t epoch, int64_t now) {
 std::wstring FormatFullDateTime(int64_t epoch) {
     LocalDateTime t{};
     if (!LocalFromEpoch(epoch, t)) return L"";
+    if (i18n::English()) return Num(t.year) + L"-" + Pad2(t.month) + L"-" + Pad2(t.day) +
+        L" " + WeekdayLabel(t.weekday) + L" " + Pad2(t.hour) + L":" + Pad2(t.minute);
     return Num(t.year) + L"年" + Num(t.month) + L"月" + Num(t.day) + L"日 " +
            WeekdayLabel(t.weekday) + L" " + Pad2(t.hour) + L":" + Pad2(t.minute);
 }
@@ -317,6 +543,7 @@ std::wstring FormatFullDateTime(int64_t epoch) {
 std::wstring FormatShortDateTime(int64_t epoch) {
     LocalDateTime t{};
     if (!LocalFromEpoch(epoch, t)) return L"";
+    if (i18n::English()) return MonthLabel(t.month) + L" " + Num(t.day) + L" " + Pad2(t.hour) + L":" + Pad2(t.minute);
     return Num(t.month) + L"月" + Num(t.day) + L"日 " + Pad2(t.hour) + L":" + Pad2(t.minute);
 }
 
@@ -326,7 +553,7 @@ std::wstring FormatMonthDayClock(int64_t epoch) {
 
 std::wstring HumanDuration(int64_t seconds) {
     if (seconds < 0) seconds = -seconds;
-    if (seconds < 60) return L"不到 1 分钟";
+    if (seconds < 60) return i18n::Tr(L"不到 1 分钟", L"<1 min");
     // 向上取整到分钟，避免倒计时过早显示为 0。
     const int64_t totalMinutes = (seconds + 59) / 60;
     const int64_t days = totalMinutes / 1440;
@@ -334,23 +561,23 @@ std::wstring HumanDuration(int64_t seconds) {
     const int64_t minutes = totalMinutes % 60;
 
     if (days > 0) {
-        std::wstring out = Num(days) + L" 天";
-        if (hours > 0) out += L" " + Num(hours) + L" 小时";
+        std::wstring out = Num(days) + i18n::Tr(L" 天", L"d");
+        if (hours > 0) out += L" " + Num(hours) + i18n::Tr(L" 小时", L"h");
         return out;
     }
     if (hours > 0) {
-        std::wstring out = Num(hours) + L" 小时";
-        if (minutes > 0) out += L" " + Num(minutes) + L" 分钟";
+        std::wstring out = Num(hours) + i18n::Tr(L" 小时", L"h");
+        if (minutes > 0) out += L" " + Num(minutes) + i18n::Tr(L" 分钟", L" min");
         return out;
     }
-    if (minutes > 0) return Num(minutes) + L" 分钟";
-    return L"不到 1 分钟";
+    if (minutes > 0) return Num(minutes) + i18n::Tr(L" 分钟", L" min");
+    return i18n::Tr(L"不到 1 分钟", L"<1 min");
 }
 
 std::wstring HumanCountdown(int64_t target, int64_t now) {
-    if (target > now) return L"还有 " + HumanDuration(target - now);
-    if (target == now) return L"现在到期";
-    return L"已逾期 " + HumanDuration(now - target);
+    if (target > now) return i18n::Tr(L"还有 ", L"In ") + HumanDuration(target - now);
+    if (target == now) return i18n::Tr(L"现在到期", L"Due now");
+    return i18n::Tr(L"已逾期 ", L"Late ") + HumanDuration(now - target);
 }
 
 } // namespace model

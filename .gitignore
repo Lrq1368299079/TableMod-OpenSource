@@ -27,6 +27,15 @@ Desktop.ini
 
 # Sensitive configuration
 .env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+state.json
+state.json.bak
+state.corrupt.json
+AGENTS.md
 
 # Local version archives
 /versions/
