@@ -4,9 +4,38 @@
 
 IDI_APP_ICON ICON "app.ico"
 
+// 控件位置由 appearance.cpp 按当前显示器的 DPI 布局。
+IDD_APPEARANCE DIALOGEX 0, 0, 360, 240
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+CAPTION "外观设置 · TableMod"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    CONTROL "", IDC_WIDGET_WIDTH,  "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
+    AUTOCHECKBOX "自动高度", IDC_AUTO_HEIGHT, 0, 0, 0, 0, WS_TABSTOP
+    CONTROL "", IDC_WIDGET_HEIGHT, "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
+    CONTROL "", IDC_WIDGET_RADIUS, "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
+    CONTROL "", IDC_BG_RED,        "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
+    CONTROL "", IDC_BG_GREEN,      "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
+    CONTROL "", IDC_BG_BLUE,       "Edit", ES_NUMBER | ES_CENTER | WS_TABSTOP, 0, 0, 0, 0
+    PUSHBUTTON "恢复默认", IDC_RESET_APPEARANCE, 0, 0, 0, 0, BS_OWNERDRAW
+    PUSHBUTTON "取消", IDCANCEL, 0, 0, 0, 0, BS_OWNERDRAW
+    PUSHBUTTON "保存设置", IDOK, 0, 0, 0, 0, BS_OWNERDRAW
+END
+
+IDD_MESSAGE DIALOGEX 0, 0, 256, 89
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TableMod"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    CONTROL "", IDC_MESSAGE_ICON, "Static", SS_ICON | SS_CENTERIMAGE, 10, 12, 23, 22
+    CONTROL "", IDC_MESSAGE_TEXT, "Edit", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 39, 12, 206, 44
+    PUSHBUTTON "是(&Y)", IDYES, 132, 60, 53, 20
+    DEFPUSHBUTTON "确定", IDOK, 192, 60, 53, 20
+END
+
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -17,14 +46,14 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "桌畔提醒"
-            VALUE "FileDescription", "桌畔提醒 - 低消耗桌面提醒事项"
-            VALUE "FileVersion", "1.0.0"
+            VALUE "CompanyName", "TableMod"
+            VALUE "FileDescription", "TableMod - 低消耗桌面提醒事项"
+            VALUE "FileVersion", "1.1.0"
             VALUE "InternalName", "TableMod"
             VALUE "LegalCopyright", "Copyright (C) 2026"
             VALUE "OriginalFilename", "TableMod.exe"
-            VALUE "ProductName", "桌畔提醒"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "ProductName", "TableMod"
+            VALUE "ProductVersion", "1.1.0"
         END
     END
     BLOCK "VarFileInfo"

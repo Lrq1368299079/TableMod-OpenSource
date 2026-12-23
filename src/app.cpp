@@ -2,6 +2,7 @@
 
 #include "storage.h"
 #include "ui.h"
+#include "ui_common.h"
 #include "resource.h"
 
 #include <gdiplus.h>
@@ -11,8 +12,10 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include <set>
 #include <string>
+#include <utility>
 
 using model::NowMillis;
 using model::NowSeconds;
@@ -21,11 +24,14 @@ App* g_app = nullptr;
 
 namespace {
 
-std::wstring GetExePath() {
-    std::wstring buffer(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    buffer.resize(length);
-    return buffer;
+const std::wstring& GetExePath() {
+    static const std::wstring path = [] {
+        std::wstring buffer(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        buffer.resize(length);
+        return buffer;
+    }();
+    return path;
 }
 
 std::wstring FormatWindowsError(DWORD code) {
@@ -48,38 +54,241 @@ std::wstring FormatWindowsError(DWORD code) {
 
 constexpr wchar_t kRunRegistryPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
-bool SetAutoStartRegistry(bool enable, std::wstring& detail) {
-    detail.clear();
-    HKEY key = nullptr;
-    if (enable) {
-        const LSTATUS open = RegCreateKeyExW(HKEY_CURRENT_USER, kRunRegistryPath, 0, nullptr, 0,
-                                             KEY_WRITE, nullptr, &key, nullptr);
-        if (open != ERROR_SUCCESS) {
-            detail = L"无法打开开机启动设置：" + FormatWindowsError(static_cast<DWORD>(open));
-            return false;
-        }
-        const std::wstring command = L"\"" + GetExePath() + L"\"";
-        const LSTATUS set = RegSetValueExW(key, kRunValueName, 0, REG_SZ,
-                                           reinterpret_cast<const BYTE*>(command.c_str()),
-                                           static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
-        RegCloseKey(key);
-        if (set != ERROR_SUCCESS) {
-            detail = L"无法写入开机启动设置：" + FormatWindowsError(static_cast<DWORD>(set));
-            return false;
-        }
-        return true;
+struct AutoStartEntry {
+    LSTATUS status = ERROR_SUCCESS;
+    std::wstring command;
+
+    bool IsCurrent() const {
+        if (command.empty()) return false;
+        const auto& exe = GetExePath();
+        return _wcsicmp(command.c_str(), exe.c_str()) == 0 ||
+               _wcsicmp(command.c_str(), (L"\"" + exe + L"\"").c_str()) == 0;
     }
 
-    const LSTATUS open = RegOpenKeyExW(HKEY_CURRENT_USER, kRunRegistryPath, 0, KEY_SET_VALUE, &key);
-    if (open == ERROR_FILE_NOT_FOUND) return true;
-    if (open != ERROR_SUCCESS) {
-        detail = L"无法打开开机启动设置：" + FormatWindowsError(static_cast<DWORD>(open));
+    bool IsMissingCopy() const {
+        // 只修复旧版留下的本地绝对路径，保留其他副本和带参数的自定义命令。
+        if (command.size() < 6 || command.front() != L'"' || command.back() != L'"') return false;
+        const auto path = command.substr(1, command.size() - 2);
+        if (path[1] != L':' || path[2] != L'\\' ||
+            path.find(L'"') != std::wstring::npos ||
+            _wcsicmp(PathFindFileNameW(path.c_str()), L"TableMod.exe") != 0) return false;
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+};
+
+AutoStartEntry ReadAutoStart(HKEY userRegistry) {
+    std::wstring command(MAX_PATH + 3, L'\0');
+    auto read = [&]() {
+        DWORD bytes = static_cast<DWORD>(command.size() * sizeof(wchar_t));
+        return RegGetValueW(userRegistry, kRunRegistryPath, kRunValueName,
+                            RRF_RT_REG_SZ | RRF_NOEXPAND, nullptr, command.data(), &bytes);
+    };
+    LSTATUS status = read();
+    if (status == ERROR_MORE_DATA) {
+        command.resize(32768);
+        status = read();
+    }
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_UNSUPPORTED_TYPE) return {};
+    if (status != ERROR_SUCCESS) return {status, {}};
+    command.resize(wcslen(command.c_str()));
+    return {ERROR_SUCCESS, command};
+}
+
+std::wstring KnownFolderPath(REFKNOWNFOLDERID id) {
+    PWSTR path = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &path)) && path) {
+        std::wstring result(path);
+        CoTaskMemFree(path);
+        return result;
+    }
+    return {};
+}
+
+std::wstring EnvironmentPath(const wchar_t* name) {
+    wchar_t buffer[32768]{};
+    const DWORD length = GetEnvironmentVariableW(name, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer)) return {};
+    return std::wstring(buffer, length);
+}
+
+std::wstring ExecutableDirectory() {
+    std::wstring buffer(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    buffer.resize(length);
+    if (length == 0) return {};
+    return std::filesystem::path(buffer).parent_path().wstring();
+}
+
+std::wstring TempDirectory() {
+    std::wstring buffer(32768, L'\0');
+    const DWORD length = GetTempPathW(static_cast<DWORD>(buffer.size()), buffer.data());
+    buffer.resize(length);
+    if (length == 0) return {};
+    std::wstring result(buffer);
+    while (result.size() > 3 && (result.back() == L'\\' || result.back() == L'/')) result.pop_back();
+    return result;
+}
+
+std::wstring JoinPath(const std::wstring& base, const std::wstring& leaf) {
+    return (std::filesystem::path(base) / leaf).wstring();
+}
+
+// 不是只看文件夹是否存在：真实创建一个临时文件再删除，确认当前进程拥有写入权。
+bool ProbeDirectoryWritable(const std::wstring& dir, std::wstring& detail) {
+    detail.clear();
+    if (dir.empty()) {
+        detail = L"路径为空";
         return false;
     }
-    const LSTATUS del = RegDeleteValueW(key, kRunValueName);
-    RegCloseKey(key);
-    if (del != ERROR_SUCCESS && del != ERROR_FILE_NOT_FOUND) {
-        detail = L"无法移除开机启动设置：" + FormatWindowsError(static_cast<DWORD>(del));
+    wchar_t name[96]{};
+    swprintf_s(name, L".tablemod-write-test-%lu-%llu", GetCurrentProcessId(),
+               static_cast<unsigned long long>(GetTickCount64()));
+    const std::wstring probe = JoinPath(dir, name);
+    HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        detail = L"无法写入（" + FormatWindowsError(code) + L"）";
+        return false;
+    }
+    const char payload[] = "ok";
+    DWORD written = 0;
+    const BOOL wrote = WriteFile(file, payload, 2, &written, nullptr);
+    CloseHandle(file);
+    DeleteFileW(probe.c_str());
+    if (!wrote || written != 2) {
+        detail = L"写入测试文件失败";
+        return false;
+    }
+    return true;
+}
+
+bool EnsureWritableDirectory(const std::wstring& dir, std::wstring& detail) {
+    detail.clear();
+    if (dir.empty()) {
+        detail = L"路径为空";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(dir), ec);
+    if (ec) {
+        detail = L"无法创建目录（" + FormatWindowsError(static_cast<DWORD>(ec.value())) + L"）";
+        return false;
+    }
+    const DWORD attributes = GetFileAttributesW(dir.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        detail = L"路径已存在但不是文件夹";
+        return false;
+    }
+    return ProbeDirectoryWritable(dir, detail);
+}
+
+bool HasExistingState(const std::wstring& dir) {
+    const std::wstring state = JoinPath(dir, L"state.json");
+    const std::wstring backup = state + L".bak";
+    return GetFileAttributesW(state.c_str()) != INVALID_FILE_ATTRIBUTES ||
+           GetFileAttributesW(backup.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+struct DataDirChoice {
+    bool ok = false;
+    std::wstring dir;
+    std::wstring detail;
+    bool fallback = false;
+};
+
+// 选择数据目录：
+// 1) 用户通过 --data-dir 指定的位置；2) 已存在提醒数据的目录（优先继续使用，避免
+//    从受限会话切回正常会话后“数据消失”）；3) 依次尝试 Roaming、Local、exe 旁便携目录、Temp。
+DataDirChoice ChooseDataDirectory(const std::wstring& overrideDir) {
+    if (!overrideDir.empty()) {
+        std::wstring detail;
+        if (EnsureWritableDirectory(overrideDir, detail)) {
+            return {true, overrideDir, {}, false};
+        }
+        return {false, {}, L"无法使用指定的数据目录：\n" + overrideDir + L"\n" + detail, false};
+    }
+
+    struct Candidate {
+        std::wstring dir;
+        std::wstring label;
+    };
+    std::vector<Candidate> candidates;
+    const std::wstring roaming = KnownFolderPath(FOLDERID_RoamingAppData);
+    const std::wstring local = KnownFolderPath(FOLDERID_LocalAppData);
+    const std::wstring exeDir = ExecutableDirectory();
+    const std::wstring temp = TempDirectory();
+    if (!roaming.empty()) candidates.push_back({JoinPath(roaming, L"TableMod"), L"Roaming AppData"});
+    if (!local.empty()) candidates.push_back({JoinPath(local, L"TableMod"), L"Local AppData"});
+    if (!exeDir.empty()) candidates.push_back({JoinPath(exeDir, L"TableModData"), L"程序目录旁的便携目录"});
+    if (!temp.empty()) candidates.push_back({JoinPath(temp, L"TableMod"), L"临时目录"});
+
+    // 先寻找已有数据。即使它位于便携目录等后备位置，也继续沿用它，避免同一份提醒因启动环境不同而“消失”。
+    std::wstring blockedExisting;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        if (!HasExistingState(candidates[i].dir)) continue;
+        std::wstring detail;
+        if (ProbeDirectoryWritable(candidates[i].dir, detail)) {
+            return {true, candidates[i].dir, {}, i != 0};
+        }
+        if (blockedExisting.empty()) blockedExisting = candidates[i].dir + L"：" + detail;
+    }
+    if (!blockedExisting.empty()) {
+        return {false, {},
+                L"检测到已有提醒数据，但当前无法写入该数据目录：\n" + blockedExisting +
+                    L"\n\n请检查该文件夹的写入权限。为避免提醒被分成多份，程序没有改用空数据目录启动。",
+                false};
+    }
+
+    // 没有已有数据时，选择第一个真正可写的目录。
+    std::wstring attempts;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        std::wstring detail;
+        if (EnsureWritableDirectory(candidates[i].dir, detail)) {
+            return {true, candidates[i].dir, {}, i != 0};
+        }
+        attempts += L"• " + candidates[i].dir + L"：" + detail + L"\n";
+    }
+    if (attempts.empty()) attempts = L"没有可用的候选目录。\n";
+    return {false, {},
+            L"无法创建或写入数据目录。\n\n已尝试：\n" + attempts +
+                L"\n可以检查这些文件夹的写入权限，或把程序复制到可写目录后再启动。",
+            false};
+}
+
+bool SetAutoStartRegistry(HKEY userRegistry, bool enable, std::wstring& detail) {
+    HKEY key = nullptr;
+    LSTATUS status = RegOpenKeyExW(userRegistry, kRunRegistryPath, 0, KEY_SET_VALUE, &key);
+    if (status == ERROR_FILE_NOT_FOUND) {
+        if (!enable) return true;
+        status = RegCreateKeyExW(userRegistry, kRunRegistryPath, 0, nullptr, 0, KEY_SET_VALUE,
+                                 nullptr, &key, nullptr);
+    }
+    if (status == ERROR_SUCCESS) {
+        if (enable) {
+            const std::wstring command = L"\"" + GetExePath() + L"\"";
+            status = RegSetValueExW(key, kRunValueName, 0, REG_SZ,
+                                    reinterpret_cast<const BYTE*>(command.c_str()),
+                                    static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+        } else {
+            status = RegDeleteValueW(key, kRunValueName);
+            if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+        }
+        RegCloseKey(key);
+    }
+    if (status == ERROR_ACCESS_DENIED) {
+        detail = L"Windows 拒绝访问当前用户的启动项。请检查系统权限或安全软件的启动项保护设置。";
+        return false;
+    }
+    if (status != ERROR_SUCCESS) {
+        detail = L"无法修改启动项：" + FormatWindowsError(status);
+        return false;
+    }
+    const auto saved = ReadAutoStart(userRegistry);
+    if (saved.status != ERROR_SUCCESS || saved.IsCurrent() != enable) {
+        detail = L"无法确认修改结果，请在 Windows 设置的“应用 → 启动”中检查 TableMod。";
         return false;
     }
     return true;
@@ -131,32 +340,13 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
     error.clear();
     hInst = instance;
 
-    if (!dataDirOverride.empty()) {
-        dataDir = dataDirOverride;
-    } else {
-        PWSTR roaming = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming)) && roaming) {
-            dataDir = roaming;
-            CoTaskMemFree(roaming);
-            dataDir += L"\\TableMod";
-        } else {
-            wchar_t env[MAX_PATH]{};
-            if (GetEnvironmentVariableW(L"APPDATA", env, MAX_PATH) > 0) {
-                dataDir = std::wstring(env) + L"\\TableMod";
-            } else {
-                wchar_t temp[MAX_PATH]{};
-                GetTempPathW(MAX_PATH, temp);
-                dataDir = std::wstring(temp) + L"TableMod";
-            }
-        }
-    }
-
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(dataDir), ec);
-    if (ec) {
-        error = L"无法创建数据目录：" + dataDir;
+    const DataDirChoice choice = ChooseDataDirectory(dataDirOverride);
+    if (!choice.ok) {
+        error = choice.detail;
         return false;
     }
+    dataDir = choice.dir;
+    dataDirIsFallback = choice.fallback;
     statePath = dataDir + L"\\state.json";
 
     // ---- 数据加载 ----
@@ -181,12 +371,19 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
     }
     NormalizeLoadedData(data);
 
-    // 开机自启以注册表为准，同时修正程序被移动后的启动路径。
-    data.settings.autoStart = IsAutoStartEnabled();
-    if (data.settings.autoStart) {
-        std::wstring ignored;
-        if (!SetAutoStartRegistry(true, ignored)) {
-            data.settings.autoStart = false;
+    // 保留用户在 Windows 中的选择。只有原路径已失效时才修复已开启的自启。
+    const auto entry = ReadAutoStart(userRegistry);
+    if (entry.status == ERROR_SUCCESS) {
+        const bool wasEnabled = data.settings.autoStart;
+        data.settings.autoStart = entry.IsCurrent();
+        if (!data.settings.autoStart && wasEnabled && dataDirOverride.empty() && entry.IsMissingCopy() &&
+            _wcsicmp(PathFindFileNameW(GetExePath().c_str()), L"TableMod.exe") == 0) {
+            std::wstring detail;
+            data.settings.autoStart = SetAutoStartRegistry(userRegistry, true, detail);
+            if (!data.settings.autoStart) {
+                if (!startupNotice.empty()) startupNotice += L"\n\n";
+                startupNotice += detail;
+            }
         }
     }
 
@@ -245,6 +442,7 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
 
 void App::Shutdown() {
     RemoveTrayIcon();
+    if (appearance) DestroyWindow(appearance);
     if (widget) WidgetDestroy();
     if (editor) EditorDestroy();
     if (manager) ManagerDestroy();
@@ -301,9 +499,9 @@ bool App::SaveState() {
         lastSaveError = detail;
         if (!saveErrorShown && initialized && !exiting) {
             saveErrorShown = true;
-            const std::wstring text = L"桌畔提醒无法保存数据：\n" + detail +
+            const std::wstring text = std::wstring(kAppName) + L" 无法保存数据：\n" + detail +
                                       L"\n\n请检查磁盘空间以及数据目录的写入权限。";
-            MessageBoxW(manager && IsWindowVisible(manager) ? manager : nullptr, text.c_str(),
+            ui::ShowMessage(appearance ? appearance : (manager && IsWindowVisible(manager) ? manager : nullptr), text.c_str(),
                         kAppName, MB_OK | MB_ICONERROR);
         }
         return false;
@@ -491,6 +689,7 @@ void App::Tick() {
 
     if (!trayAdded) AddTrayIcon();
     if (widget) WidgetRefresh();
+    if (appearance) InvalidateRect(appearance, nullptr, FALSE);
     if (manager) ManagerRefresh();
     UpdateTrayTip();
     ScheduleTimer();
@@ -700,28 +899,36 @@ void App::ToggleWidgetVisible() {
     SetWidgetVisible(!data.settings.widgetVisible);
 }
 
-bool App::IsAutoStartEnabled() const {
+LSTATUS App::CheckAutoStartAccess() const {
+    // 只检查本进程的读写权限。不要创建缺失的键或更改用户的开关。
+    const auto entry = ReadAutoStart(userRegistry);
+    if (entry.status != ERROR_SUCCESS) return entry.status;
     HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunRegistryPath, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
-        return false;
-    }
-    const LSTATUS status = RegQueryValueExW(key, kRunValueName, nullptr, nullptr, nullptr, nullptr);
-    RegCloseKey(key);
-    return status == ERROR_SUCCESS;
+    const auto status = RegOpenKeyExW(userRegistry, kRunRegistryPath, 0, KEY_SET_VALUE, &key);
+    if (status == ERROR_SUCCESS) RegCloseKey(key);
+    return status;
+}
+
+bool App::IsAutoStartEnabled() const {
+    const auto entry = ReadAutoStart(userRegistry);
+    return entry.status == ERROR_SUCCESS ? entry.IsCurrent() : data.settings.autoStart;
 }
 
 void App::ToggleAutoStart() {
-    const bool target = !IsAutoStartEnabled();
+    const auto entry = ReadAutoStart(userRegistry);
+    const bool target = !entry.IsCurrent();
     std::wstring detail;
-    if (!SetAutoStartRegistry(target, detail)) {
-        const std::wstring text = L"无法修改开机自启设置。\n\n" + detail;
-        MessageBoxW(manager && IsWindowVisible(manager) ? manager : nullptr, text.c_str(),
-                    kAppName, MB_OK | MB_ICONWARNING);
+    if (entry.status != ERROR_SUCCESS) {
+        detail = L"无法读取开机启动设置：" + FormatWindowsError(entry.status);
+    } else if (SetAutoStartRegistry(userRegistry, target, detail)) {
+        data.settings.autoStart = target;
+        SaveState();
+        Tick();
         return;
     }
-    data.settings.autoStart = target;
-    SaveState();
-    Tick();
+    const std::wstring text = L"无法修改开机自启设置。\n\n" + detail;
+    ui::ShowMessage(manager && IsWindowVisible(manager) ? manager : nullptr, text.c_str(),
+                    kAppName, MB_OK | MB_ICONWARNING);
 }
 
 void App::OpenManager(const std::wstring& focusId) {
@@ -746,7 +953,7 @@ void App::OpenEditor(const std::wstring& id) {
     }
     std::wstring error;
     if (!EditorOpen(id, error)) {
-        MessageBoxW(manager, error.c_str(), kAppName, MB_OK | MB_ICONWARNING);
+        ui::ShowMessage(manager, error.c_str(), kAppName, MB_OK | MB_ICONWARNING);
     }
     SyncWidgetZOrder();
 }
@@ -784,11 +991,28 @@ void App::HandleCommand(int command) {
         case CMD_TOGGLE_AUTOSTART:
             ToggleAutoStart();
             break;
+        case CMD_APPEARANCE:
+            if (editor) SetForegroundWindow(editor);
+            else AppearanceShow();
+            break;
         case CMD_EXIT:
             Exit();
             break;
+        case CMD_OPEN_DATA_FOLDER:
+            OpenDataFolder();
+            break;
         default:
             break;
+    }
+}
+
+void App::OpenDataFolder() {
+    if (dataDir.empty()) return;
+    const HINSTANCE result = ShellExecuteW(nullptr, L"open", dataDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        const std::wstring text = L"无法打开数据文件夹：\n" + dataDir;
+        ui::ShowMessage(manager && IsWindowVisible(manager) ? manager : nullptr, text.c_str(),
+                    kAppName, MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -798,6 +1022,7 @@ void App::ShowAppMenu(HWND owner, POINT pt) {
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, CMD_OPEN_MANAGER, L"打开提醒管理");
     AppendMenuW(menu, MF_STRING, CMD_NEW_REMINDER, L"新建提醒");
+    AppendMenuW(menu, MF_STRING, CMD_APPEARANCE, L"外观设置…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (data.settings.widgetVisible ? MF_CHECKED : 0),
                 CMD_TOGGLE_WIDGET, L"显示桌面挂件");
@@ -807,15 +1032,13 @@ void App::ShowAppMenu(HWND owner, POINT pt) {
                 CMD_TOGGLE_SOUND, L"提醒提示音");
     AppendMenuW(menu, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : 0),
                 CMD_TOGGLE_AUTOSTART, L"开机自动启动");
+    AppendMenuW(menu, MF_STRING, CMD_OPEN_DATA_FOLDER, L"打开数据文件夹");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, CMD_EXIT, L"退出桌畔提醒");
+    const std::wstring exitLabel = std::wstring(L"退出 ") + kAppName;
+    AppendMenuW(menu, MF_STRING, CMD_EXIT, exitLabel.c_str());
     SetMenuDefaultItem(menu, CMD_OPEN_MANAGER, FALSE);
 
-    SetForegroundWindow(owner);
-    const int command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_TOPALIGN |
-                                                TPM_LEFTALIGN, pt.x, pt.y, owner, nullptr);
-    if (owner) PostMessageW(owner, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    const int command = ui::ShowPopupMenu(owner, menu, pt);
     if (command) HandleCommand(command);
     SyncWidgetZOrder();
 }
@@ -823,7 +1046,7 @@ void App::ShowAppMenu(HWND owner, POINT pt) {
 void App::SyncWidgetZOrder() {
     if (!widget) return;
     const bool managerOnScreen = manager && IsWindowVisible(manager) && !IsIconic(manager);
-    const bool shouldTop = data.settings.widgetTopmost && !managerOnScreen;
+    const bool shouldTop = data.settings.widgetTopmost && !managerOnScreen && !appearance;
     SetWindowPos(widget, shouldTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (!shouldTop && !managerOnScreen) {

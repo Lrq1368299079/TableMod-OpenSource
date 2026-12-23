@@ -2,11 +2,15 @@
 // window procedures in-process so the GUI can be verified on machines where
 // foreground desktop automation is unavailable.
 #include "app.h"
+#include "resource.h"
+#include "storage.h"
 #include "ui.h"
+#include "ui_common.h"
 
 #include <windows.h>
 #include <commctrl.h>
 #include <gdiplus.h>
+#include <oleacc.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -34,6 +38,7 @@ void Pump(int milliseconds = 150) {
     MSG msg{};
     do {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (g_app && g_app->appearance && IsDialogMessageW(g_app->appearance, &msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -85,6 +90,20 @@ void Snap(HWND hwnd, const std::wstring& dir, const std::wstring& name) {
         SendMessageW(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(mem), PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
     }
 
+    // 两个标签曾从同一坐标开始绘制。检查两列的文字和左列标签后的空隙。
+    if (g_app && hwnd == g_app->editor) {
+        const int dpi = GetDpiForWindow(hwnd);
+        auto hasInk = [&](int x1, int x2) {
+            for (int y = ui::Dp(dpi, 252); y < ui::Dp(dpi, 272); ++y) {
+                for (int x = ui::Dp(dpi, x1); x < ui::Dp(dpi, x2); ++x) {
+                    if (GetRValue(GetPixel(mem, x, y)) < 170) return true;
+                }
+            }
+            return false;
+        };
+        Check(hasInk(30, 62) && !hasInk(67, 100) && hasInk(327, 388), "repeat and lead labels occupy separate columns");
+    }
+
     CLSID png{};
     GetPngEncoderClsid(&png);
     const std::wstring path = dir + L"\\" + name;
@@ -126,6 +145,270 @@ void ClickClient(HWND hwnd, float x, float y) {
     SendMessageW(hwnd, WM_LBUTTONUP, 0, lp);
 }
 
+// Use a private hive in the test directory. Never toggle the user's real startup entry.
+struct TestRunKey {
+    HKEY root = nullptr;
+    HKEY key = nullptr;
+
+    bool Create(const std::wstring& dir) {
+        const auto file = std::filesystem::absolute(dir) / L"startup-test.hiv";
+        auto status = RegLoadAppKeyW(file.c_str(), &root, KEY_READ | KEY_WRITE, REG_PROCESS_APPKEY, 0);
+        if (status == ERROR_SUCCESS) {
+            status = RegCreateKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                                     nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &key, nullptr);
+        }
+        if (status != ERROR_SUCCESS) {
+            std::printf("Test key creation returned Windows error %ld\n", status);
+            return false;
+        }
+        return true;
+    }
+
+    bool Matches(const std::wstring& expected) const {
+        wchar_t value[1024]{};
+        DWORD bytes = sizeof(value);
+        return RegGetValueW(key, nullptr, L"TableMod", RRF_RT_REG_SZ, nullptr, value, &bytes) == ERROR_SUCCESS &&
+               expected == value;
+    }
+
+    ~TestRunKey() {
+        if (key) RegCloseKey(key);
+        if (root) RegCloseKey(root);
+    }
+};
+
+void TestAutoStart(App& app, const TestRunKey& run) {
+    wchar_t exe[1024]{};
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    const std::wstring command = std::wstring(L"\"") + exe + L"\"";
+    SendMessageW(app.controller, WM_COMMAND, CMD_TOGGLE_AUTOSTART, 0);
+    Check(run.Matches(command) && app.IsAutoStartEnabled(), "startup menu registers quoted executable path");
+    AppData saved;
+    std::wstring detail;
+    Check(LoadData(app.statePath, saved, detail) == LoadOutcome::Ok && saved.settings.autoStart,
+          "startup enabled state saved");
+    RECT rc{};
+    GetClientRect(app.manager, &rc);
+    const float scale = GetDpiForWindow(app.manager) / 96.0f;
+    ClickClient(app.manager, 80 * scale, rc.bottom - 28 * scale);
+    Check(!app.IsAutoStartEnabled() &&
+          RegQueryValueExW(run.key, L"TableMod", nullptr, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND,
+          "startup manager switch removes registry value");
+    Check(LoadData(app.statePath, saved, detail) == LoadOutcome::Ok && !saved.settings.autoStart,
+          "startup disabled state saved");
+    DWORD wrongType = 1;
+    Check(RegSetValueExW(run.key, L"TableMod", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&wrongType),
+                         sizeof(wrongType)) == ERROR_SUCCESS && !app.IsAutoStartEnabled(),
+          "startup rejects registry values of the wrong type");
+    RegDeleteValueW(run.key, L"TableMod");
+}
+
+bool UsesYaHeiUI(HWND control) {
+    const auto font = reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0));
+    LOGFONTW lf{};
+    return font && GetObjectW(font, sizeof(lf), &lf) &&
+           (!_wcsicmp(lf.lfFaceName, L"Microsoft YaHei UI") || !wcscmp(lf.lfFaceName, L"微软雅黑 UI"));
+}
+
+bool HasCaption(HWND hwnd, const wchar_t* title) {
+    wchar_t actual[128]{};
+    GetWindowTextW(hwnd, actual, ARRAYSIZE(actual));
+    return !wcscmp(actual, title);
+}
+
+LRESULT CALLBACK InspectMenu(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+    if (msg == WM_INITMENUPOPUP && !HIWORD(lp)) {
+        auto menu = reinterpret_cast<HMENU>(wp);
+        int count = 0;
+        for (int i = 0; i < GetMenuItemCount(menu); ++i) {
+            MENUITEMINFOW item{};
+            item.cbSize = sizeof(item);
+            item.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_ID;
+            GetMenuItemInfoW(menu, i, TRUE, &item);
+            if (item.fType & MFT_SEPARATOR) continue;
+            const auto* name = reinterpret_cast<const MSAAMENUINFO*>(item.dwItemData);
+            if (!(item.fType & MFT_OWNERDRAW) || !name || name->dwMSAASignature != MSAA_MENU_SIG ||
+                !name->cchWText || (item.wID == CMD_EXIT && wcscmp(name->pszWText, L"退出 TableMod"))) break;
+            ++count;
+        }
+        *reinterpret_cast<int*>(ref) = count;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void TestMenu(HWND owner, int x, int expected) {
+    int count = 0;
+    SetWindowSubclass(owner, InspectMenu, 88, reinterpret_cast<DWORD_PTR>(&count));
+    SetTimer(owner, 88, 150, [](HWND, UINT, UINT_PTR, DWORD) { EndMenu(); });
+    if (x) {
+        const float s = GetDpiForWindow(owner) / 96.0f;
+        ClickClient(owner, x * s, 295 * s);
+    } else {
+        g_app->ShowAppMenu(owner, {120, 120});
+    }
+    KillTimer(owner, 88);
+    RemoveWindowSubclass(owner, InspectMenu, 88);
+    Check(x ? count == expected : count >= expected, "menu keeps readable labels and uses custom drawing");
+}
+
+void TestMessages(HWND owner, const std::wstring& dir) {
+    SetPropW(owner, L"Test.SnapshotPath", const_cast<wchar_t*>(dir.c_str()));
+    auto inspect = [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
+        HWND dialog = GetWindow(hwnd, GW_ENABLEDPOPUP);
+        if (!dialog || dialog == hwnd) dialog = GetActiveWindow();
+        if (!dialog || dialog == hwnd) return;
+        KillTimer(hwnd, id);
+        Check(UsesYaHeiUI(GetDlgItem(dialog, IDC_MESSAGE_TEXT)) && UsesYaHeiUI(GetDlgItem(dialog, IDOK)),
+              "dialog body and buttons use Microsoft YaHei UI");
+        if (id == 91) {
+            Check(GetFocus() == GetDlgItem(dialog, IDOK), "confirmation defaults to the safe response");
+            Snap(dialog, static_cast<const wchar_t*>(GetPropW(hwnd, L"Test.SnapshotPath")), L"17_confirm.png");
+        }
+        SendMessageW(dialog, WM_COMMAND, id == 92 ? IDYES : IDOK, 0);
+    };
+    for (UINT_PTR id : {91, 92, 93}) {
+        SetTimer(owner, id, 160, inspect);
+        int answer = id == 93 ? ui::ShowMessage(owner, L"请先填写提醒事项。", L"还差一步", MB_OK | MB_ICONINFORMATION)
+                              : ui::ShowMessage(owner, L"放弃尚未保存的修改？", kAppName, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        Check(answer == (id == 91 ? IDNO : id == 92 ? IDYES : IDOK), "prompt preserves the requested result");
+    }
+    RemovePropW(owner, L"Test.SnapshotPath");
+}
+
+void TestAppearance(App& app, const std::wstring& dir) {
+    const float S = GetDpiForWindow(app.manager) / 96.0f;
+    RECT manager{};
+    GetClientRect(app.manager, &manager);
+    ClickClient(app.manager, 294 * S, manager.bottom - 28 * S);
+    Pump(100);
+    HWND dialog = app.appearance;
+    Check(dialog && IsWindowVisible(dialog), "manager opens appearance settings");
+    if (!dialog) return;
+    Check(UsesYaHeiUI(GetDlgItem(dialog, IDC_AUTO_HEIGHT)) && UsesYaHeiUI(GetDlgItem(dialog, IDC_WIDGET_WIDTH)),
+          "appearance controls use Microsoft YaHei UI");
+    Check(HasCaption(dialog, L"外观设置 · TableMod"), "TableMod appearance title");
+    SendMessageW(app.controller, WM_COMMAND, CMD_APPEARANCE, 0);
+    Check(dialog == app.appearance, "menu reuses existing settings window");
+    Check(IsDlgButtonChecked(dialog, IDC_AUTO_HEIGHT) == BST_CHECKED, "old default is automatic height");
+    Snap(dialog, dir, L"12_appearance_default.png");
+
+    auto click = [&](int id) { SendDlgItemMessageW(dialog, id, BM_CLICK, 0, 0); };
+    auto open = [&]() {
+        SendMessageW(app.controller, WM_COMMAND, CMD_APPEARANCE, 0);
+        dialog = app.appearance;
+        Pump(50);
+    };
+    auto inCorner = [&]() {
+        HRGN region = CreateRectRgn(0, 0, 0, 0);
+        Check(GetWindowRgn(app.widget, region) > NULLREGION, "widget has a real window region");
+        const bool included = PtInRegion(region, 0, 0) != FALSE;
+        DeleteObject(region);
+        return included;
+    };
+    const int dpi = GetDpiForWindow(app.widget);
+    auto hasSize = [&](int w, int h) {
+        RECT rc{};
+        GetClientRect(app.widget, &rc);
+        return rc.right == MulDiv(w, dpi, 96) && rc.bottom == MulDiv(h, dpi, 96);
+    };
+    Check(hasSize(400, 476) && !inCorner(), "default widget shows four rows and rounded corners");
+    SetDlgItemTextW(dialog, IDC_WIDGET_WIDTH, L"");
+    click(IDOK);
+    Check(app.appearance == dialog && GetFocus() == GetDlgItem(dialog, IDC_WIDGET_WIDTH), "blank width blocks save");
+    SetDlgItemInt(dialog, IDC_WIDGET_WIDTH, 460, FALSE);
+    click(IDC_AUTO_HEIGHT);
+    Check(IsWindowVisible(GetDlgItem(dialog, IDC_WIDGET_HEIGHT)), "manual height edit becomes visible");
+    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 247, FALSE);
+    click(IDOK);
+    Check(app.appearance == dialog && GetFocus() == GetDlgItem(dialog, IDC_WIDGET_HEIGHT), "shorter than one row blocks save");
+    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 362, FALSE);
+    SetDlgItemInt(dialog, IDC_WIDGET_RADIUS, 40, FALSE);
+    SetDlgItemInt(dialog, IDC_BG_RED, 38, FALSE);
+    SetDlgItemInt(dialog, IDC_BG_GREEN, 62, FALSE);
+    SetDlgItemInt(dialog, IDC_BG_BLUE, 256, FALSE);
+    click(IDOK);
+    Check(app.appearance == dialog && GetFocus() == GetDlgItem(dialog, IDC_BG_BLUE), "invalid RGB blocks save");
+    SetDlgItemInt(dialog, IDC_BG_BLUE, 82, FALSE);
+    Pump(100);
+    Check(app.data.settings.appearance == WidgetAppearance{} && hasSize(400, 476), "preview does not mutate widget");
+    Snap(dialog, dir, L"13_appearance_custom.png");
+    click(IDOK);
+    Pump(100);
+    const WidgetAppearance custom{460, 362, 40, 38, 62, 82};
+    Check(!app.appearance && app.data.settings.appearance == custom, "save commits all appearance fields");
+    Check(hasSize(460, 362) && !inCorner(), "fixed size and rounded region applied");
+    Snap(app.widget, dir, L"14_widget_custom.png");
+    {
+        HDC screen = GetDC(nullptr);
+        HDC dc = CreateCompatibleDC(screen);
+        HBITMAP bmp = CreateCompatibleBitmap(screen, MulDiv(460, dpi, 96), MulDiv(362, dpi, 96));
+        HGDIOBJ previous = SelectObject(dc, bmp);
+        SendMessageW(app.widget, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+        Check(GetPixel(dc, MulDiv(230, dpi, 96), MulDiv(10, dpi, 96)) == RGB(38, 62, 82),
+              "widget background uses the exact RGB channels");
+        SelectObject(dc, previous);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+    }
+    AppData saved;
+    std::wstring detail;
+    Check(LoadData(app.statePath, saved, detail) == LoadOutcome::Ok && saved.settings.appearance == custom &&
+          saved.reminders.size() == app.data.reminders.size(), "appearance saved on disk alongside reminders");
+    open();
+    Check(GetDlgItemInt(dialog, IDC_BG_GREEN, nullptr, FALSE) == 62 &&
+          IsDlgButtonChecked(dialog, IDC_AUTO_HEIGHT) == BST_UNCHECKED, "reopen loads saved RGB and size mode");
+    click(IDC_RESET_APPEARANCE);
+    click(IDCANCEL);
+    Check(!app.appearance && app.data.settings.appearance == custom, "cancel discards reset");
+    open();
+    RECT rc{};
+    GetClientRect(dialog, &rc);
+    const float scale = rc.right / 728.0f;
+    ClickClient(dialog, 38 * scale, 166 * scale);
+    ClickClient(dialog, 235 * scale, 284 * scale);
+    Check(GetDlgItemInt(dialog, IDC_WIDGET_RADIUS, nullptr, FALSE) == 0 &&
+          GetDlgItemInt(dialog, IDC_BG_RED, nullptr, FALSE) == 255, "sliders update corner and RGB edit fields");
+    SetDlgItemInt(dialog, IDC_WIDGET_WIDTH, 320, FALSE);
+    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 248, FALSE);
+    click(IDOK);
+    app.Tick();
+    Check(hasSize(320, 248) && inCorner(), "minimum fixed size and square corners survive refresh");
+    Pump(100);
+    Snap(app.widget, dir, L"15_widget_compact.png");
+    ManagerHide();
+    ClickClient(app.widget, 140 * dpi / 96.0f, 30 * dpi / 96.0f);
+    Check(app.appearance && IsWindowVisible(app.appearance), "compact widget opens settings from header");
+    PostMessageW(GetDlgItem(app.appearance, IDC_WIDGET_WIDTH), WM_KEYDOWN, VK_ESCAPE, 0);
+    Pump(60);
+    Check(!app.appearance && hasSize(320, 248), "Escape dismisses settings");
+    ClickClient(app.widget, 65 * dpi / 96.0f, 220 * dpi / 96.0f);
+    Check(IsWindowVisible(app.manager), "compact footer leads to manager");
+    app.SetWidgetVisible(false);
+    open();
+    SetDlgItemInt(dialog, IDC_WIDGET_WIDTH, 1000, FALSE);
+    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 1000, FALSE);
+    click(IDOK);
+    Check(!IsWindowVisible(app.widget) && app.data.settings.appearance.height == 1000,
+          "saving appearance leaves hidden widget hidden");
+    app.SetWidgetVisible(true);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromWindow(app.widget, MONITOR_DEFAULTTONEAREST), &mi);
+    GetWindowRect(app.widget, &rc);
+    Check(rc.left >= mi.rcWork.left && rc.top >= mi.rcWork.top && rc.right <= mi.rcWork.right &&
+          rc.bottom <= mi.rcWork.bottom && app.data.settings.appearance.width == 1000,
+          "largest requested widget stays within work area without changing preferences");
+    open();
+    click(IDC_RESET_APPEARANCE);
+    SetFocus(GetDlgItem(dialog, IDC_WIDGET_WIDTH));
+    PostMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 0);
+    Pump(60);
+    Check(!app.appearance, "Enter saves from a numeric field");
+    Check(app.data.settings.appearance == WidgetAppearance{} && hasSize(400, 476) && !inCorner(),
+          "reset restores default background, radius and automatic size");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -143,7 +426,15 @@ int wmain(int argc, wchar_t** argv) {
         DeleteFileW((dataDir + L"\\" + name).c_str());
     }
 
-    App app;
+    TestRunKey run;
+    if (!run.Create(dataDir)) {
+        std::printf("Cannot create isolated startup test key\n");
+        return 1;
+    }
+    constexpr wchar_t otherCopy[] = L"\"C:\\Other Folder\\TableMod.exe\"";
+    Check(RegSetValueExW(run.key, L"TableMod", 0, REG_SZ, reinterpret_cast<const BYTE*>(otherCopy),
+                         sizeof(otherCopy)) == ERROR_SUCCESS, "startup fixture has a different program path");
+    App app(run.root);
     g_app = &app;
     std::wstring error;
     if (!app.Initialize(GetModuleHandleW(nullptr), dataDir, error)) {
@@ -152,9 +443,22 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::printf("DPI primary=%u  managerCreated=%d\n", GetDpiForSystem(), app.manager ? 1 : 0);
     Pump(300);
+    Check(app.CheckAutoStartAccess() == ERROR_SUCCESS && run.Matches(otherCopy),
+          "startup access check does not change the registered command");
+    Check(!app.data.settings.autoStart && !app.IsAutoStartEnabled() && run.Matches(otherCopy),
+          "startup leaves another copy's registration intact");
     Check(app.widget != nullptr, "widget window exists");
     Check(IsWindowVisible(app.widget), "widget is visible on startup");
+    Check(std::wstring(kAppName) == L"TableMod" && (!app.trayAdded || app.lastTrayTip.starts_with(kAppName)),
+          "TableMod app and tray name");
+    TestMenu(app.widget, 0, 8);
     Snap(app.widget, snapDir, L"01_widget_empty.png");
+    {
+        const float s = GetDpiForWindow(app.widget) / 96.0f;
+        ClickClient(app.widget, 212 * s, 30 * s);
+        Check(app.appearance != nullptr && !app.manager, "empty widget opens settings directly");
+        SendMessageW(app.appearance, WM_CLOSE, 0, 0);
+    }
 
     const int64_t now = app.Now();
     AddReminder(app, L"提交周报", L"附上本周进展和下周计划", now + 2 * 3600 + 15 * 60, Repeat::Weekly, 30);
@@ -171,13 +475,23 @@ int wmain(int argc, wchar_t** argv) {
     app.OpenManager();
     Pump(250);
     Check(app.manager && IsWindowVisible(app.manager), "manager opens");
+    Check(HasCaption(app.manager, L"TableMod · 提醒管理"), "TableMod manager title");
     Snap(app.manager, snapDir, L"03_manager_active.png");
+    TestAutoStart(app, run);
+    TestMessages(app.manager, snapDir);
+    TestAppearance(app, snapDir);
 
     // New editor snapshot.
     Check(EditorOpen(L"", error), "new editor opens");
     Pump(250);
     Check(app.editor != nullptr, "editor window exists after open");
+    Check(HasCaption(app.editor, L"新建提醒 · TableMod"), "TableMod new editor title");
+    for (int id : {2001, 2002, 2003, 2004}) {
+        Check(UsesYaHeiUI(GetDlgItem(app.editor, id)), "editor control uses Microsoft YaHei UI");
+    }
     Snap(app.editor, snapDir, L"04_editor_new.png");
+    TestMenu(app.editor, 105, 5);
+    TestMenu(app.editor, 405, static_cast<int>(model::LeadOptions().size()));
     app.CloseEditor();
     Pump(200);
     Check(app.editor == nullptr, "editor closes");
@@ -186,6 +500,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring weeklyId = IdByTitle(app, L"提交周报");
     Check(!weeklyId.empty(), "weekly reminder id found");
     Check(EditorOpen(weeklyId, error), "edit editor opens");
+    Check(HasCaption(app.editor, L"编辑提醒 · TableMod"), "TableMod edit title");
     Pump(250);
     Snap(app.editor, snapDir, L"05_editor_edit.png");
     app.CloseEditor();
@@ -306,7 +621,7 @@ int wmain(int argc, wchar_t** argv) {
         GetClientRect(app.manager, &cr);
         const float S = static_cast<float>(GetDpiForWindow(app.manager)) / 96.0f;
         const float soundX = (28.0f + 110.0f + 54.0f) * S;
-        const float footerY = (static_cast<float>(cr.bottom) - 54.0f + 26.0f) * S;
+        const float footerY = static_cast<float>(cr.bottom) - 28.0f * S;
         const bool before = app.data.settings.soundEnabled;
         ClickClient(app.manager, soundX, footerY);
         Pump(120);
@@ -470,10 +785,40 @@ int wmain(int argc, wchar_t** argv) {
         app.CompleteReminder(id2);
     }
 
-    // verify data round-trips on disk.
+    // Relaunch with a fixed size and no reminders, then check the compact empty layout.
+    clearForEngine();
+    app.data.settings.appearance = {320, 248, 64, 23, 30, 45};
+    app.ToggleAutoStart();
     app.Exit();
     Pump(80);
     app.Shutdown();
+    App reopened(run.root);
+    g_app = &reopened;
+    Check(reopened.Initialize(GetModuleHandleW(nullptr), dataDir, error), "relaunch with saved settings");
+    if (reopened.widget) {
+        Check(reopened.data.settings.autoStart && reopened.IsAutoStartEnabled(), "startup enabled across relaunch");
+        reopened.ToggleAutoStart();
+        Pump(80);
+        const int dpi = GetDpiForWindow(reopened.widget);
+        RECT rc{};
+        GetClientRect(reopened.widget, &rc);
+        Check(reopened.data.settings.appearance == app.data.settings.appearance &&
+              rc.right == MulDiv(320, dpi, 96) && rc.bottom == MulDiv(248, dpi, 96),
+              "relaunch preserves size, radius, and background even when empty");
+        Snap(reopened.widget, snapDir, L"16_widget_compact_empty.png");
+        ClickClient(reopened.widget, 160 * dpi / 96.0f, 204 * dpi / 96.0f);
+        Pump(120);
+        Check(reopened.editor && IsWindowVisible(reopened.editor), "compact empty widget opens first reminder editor");
+        reopened.CloseEditor();
+        Pump(80);
+        reopened.Exit();
+        Pump(80);
+        reopened.Shutdown();
+        AppData persisted;
+        Check(LoadData(reopened.statePath, persisted, error) == LoadOutcome::Ok &&
+              persisted.settings.appearance == app.data.settings.appearance && persisted.reminders.empty(),
+              "final settings file is readable after shutdown");
+    }
     g_app = nullptr;
     CoUninitialize();
     std::printf("UI smoke: %d checks, %d failed\n", g_checks, g_failed);

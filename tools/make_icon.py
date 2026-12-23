@@ -1,4 +1,4 @@
-"""Generate the multi-resolution app icon for 桌畔提醒 (TableMod)."""
+"""Generate the multi-resolution app icon for TableMod."""
 from PIL import Image, ImageDraw
 import os
 import sys

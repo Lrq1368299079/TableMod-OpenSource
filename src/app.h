@@ -19,8 +19,8 @@ constexpr wchar_t kManagerClass[] = L"TableMod.Manager";
 constexpr wchar_t kEditorClass[] = L"TableMod.Editor";
 constexpr wchar_t kPopupClass[] = L"TableMod.Popup";
 
-constexpr wchar_t kAppName[] = L"桌畔提醒";
-constexpr wchar_t kAppVersion[] = L"1.0.0";
+constexpr wchar_t kAppName[] = L"TableMod";
+constexpr wchar_t kAppVersion[] = L"1.1.0";
 constexpr wchar_t kRunValueName[] = L"TableMod";
 constexpr wchar_t kMutexName[] = L"Local\\TableMod.Reminder.SingleInstance";
 
@@ -40,7 +40,9 @@ enum AppCommand : int {
     CMD_TOGGLE_TOPMOST,
     CMD_TOGGLE_SOUND,
     CMD_TOGGLE_AUTOSTART,
-    CMD_EXIT
+    CMD_EXIT,
+    CMD_OPEN_DATA_FOLDER,
+    CMD_APPEARANCE
 };
 
 struct PopupTicket {
@@ -50,12 +52,16 @@ struct PopupTicket {
 
 class App {
 public:
+    explicit App(HKEY registryRoot = HKEY_CURRENT_USER) : userRegistry(registryRoot) {}
+
+    const HKEY userRegistry;
     HINSTANCE hInst = nullptr;
 
     // 数据
     AppData data;
     std::wstring dataDir;
     std::wstring statePath;
+    bool dataDirIsFallback = false;
     std::wstring startupNotice;
     std::wstring lastSaveError;
     bool saveErrorShown = false;
@@ -65,6 +71,7 @@ public:
     HWND widget = nullptr;
     HWND manager = nullptr;
     HWND editor = nullptr;
+    HWND appearance = nullptr;
     HWND popup = nullptr;
     HICON iconSmall = nullptr;
     HICON iconBig = nullptr;
@@ -119,6 +126,7 @@ public:
     void OpenEditor(const std::wstring& id);
     void CloseEditor();
     void HandleCommand(int command);
+    void OpenDataFolder();
     void ShowAppMenu(HWND owner, POINT pt);
     void SyncWidgetZOrder();
     void TrayMessage(WPARAM wParam, LPARAM lParam);
@@ -126,6 +134,7 @@ public:
     void RemoveTrayIcon();
     void UpdateTrayTip();
     bool IsAutoStartEnabled() const;
+    LSTATUS CheckAutoStartAccess() const;
 
     // 内部辅助
     void AfterMutation();

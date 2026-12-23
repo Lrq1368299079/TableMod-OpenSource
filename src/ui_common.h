@@ -10,6 +10,8 @@
 // 共享视觉规范：暖纸色界面、陶土橙强调色、深墨色文字。
 namespace ui {
 
+inline constexpr wchar_t kUiFont[] = L"Microsoft YaHei UI";
+
 constexpr COLORREF kBg = RGB(245, 241, 233);
 constexpr COLORREF kSurface = RGB(255, 253, 249);
 constexpr COLORREF kSurfaceAlt = RGB(239, 234, 225);
@@ -80,10 +82,15 @@ void DrawPlusIcon(Gdiplus::Graphics& g, const Gdiplus::RectF& r, COLORREF color,
 void DrawCloseIcon(Gdiplus::Graphics& g, const Gdiplus::RectF& r, COLORREF color, float stroke);
 void DrawChevronDown(Gdiplus::Graphics& g, const Gdiplus::RectF& r, COLORREF color, float stroke);
 void DrawArrowRight(Gdiplus::Graphics& g, const Gdiplus::RectF& r, COLORREF color, float stroke);
+void DrawSlidersIcon(Gdiplus::Graphics& g, float x, float y, float scale, COLORREF color);
 
 void RoundedRegionSet(HWND hwnd, int width, int height, float radius);
 void ApplyRoundedWindowChrome(HWND hwnd);
 void ApplyLightTitleBar(HWND hwnd, COLORREF caption = kBg, COLORREF text = kInk);
+void ShowForegroundWindow(HWND hwnd);
+// 显示临时弹出菜单，返回选中的命令并销毁菜单。
+int ShowPopupMenu(HWND owner, HMENU menu, POINT pt);
+int ShowMessage(HWND owner, const wchar_t* text, const wchar_t* title, UINT flags);
 HFONT CreateUiFont(int pixelHeight, int weight = FW_NORMAL, bool italic = false);
 void SetControlFont(HWND control, HFONT font, bool redraw = true);
 

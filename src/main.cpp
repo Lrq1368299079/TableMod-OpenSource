@@ -1,5 +1,6 @@
 #include "app.h"
 #include "ui.h"
+#include "ui_common.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -14,6 +15,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     std::wstring dataDirOverride;
     bool openManagerOnStart = false;
+    bool checkAutoStartAccess = false;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
@@ -23,9 +25,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 dataDirOverride = argv[++i];
             } else if (arg == L"--manager") {
                 openManagerOnStart = true;
+            } else if (arg == L"--check-autostart-access") {
+                checkAutoStartAccess = true;
             }
         }
         LocalFree(argv);
+    }
+
+    if (checkAutoStartAccess) {
+        const LSTATUS status = App{}.CheckAutoStartAccess();
+        CoUninitialize();
+        return static_cast<int>(status);
     }
 
     HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, kMutexName);
@@ -42,7 +52,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     g_app = &app;
     std::wstring error;
     if (!app.Initialize(hInstance, dataDirOverride, error)) {
-        MessageBoxW(nullptr, error.c_str(), kAppName, MB_OK | MB_ICONERROR);
+        ui::ShowMessage(nullptr, error.c_str(), kAppName, MB_OK | MB_ICONERROR);
         g_app = nullptr;
         if (instanceMutex) CloseHandle(instanceMutex);
         CoUninitialize();
@@ -50,7 +60,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
 
     if (!app.startupNotice.empty()) {
-        MessageBoxW(nullptr, app.startupNotice.c_str(), kAppName, MB_OK | MB_ICONINFORMATION);
+        ui::ShowMessage(nullptr, app.startupNotice.c_str(), kAppName, MB_OK | MB_ICONINFORMATION);
     }
 
     if (openManagerOnStart) {
@@ -59,6 +69,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (app.appearance && IsDialogMessageW(app.appearance, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

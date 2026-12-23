@@ -21,6 +21,7 @@ enum ManagerHitKind : int {
     MH_TOGGLE_AUTO = 4,
     MH_TOGGLE_SOUND = 5,
     MH_EMPTY_NEW = 6,
+    MH_APPEARANCE = 7,
     MH_ITEM_CIRCLE = 10,
     MH_ITEM_PRIMARY = 11,
     MH_ITEM_DELETE = 12,
@@ -57,6 +58,7 @@ struct ManagerLayout {
     RectF tabDone;
     RectF footerAuto;
     RectF footerSound;
+    RectF footerAppearance;
     RectF footerLine;
     RectF emptyBtn;
     RectF scrollTrack;
@@ -121,6 +123,7 @@ ManagerLayout BuildManagerLayout(HWND hwnd, ManagerState* st) {
     lo.footerLine = RectF(lo.pad, lo.footerTop, lo.W - lo.pad * 2.0f, 1.0f);
     lo.footerAuto = RectF(lo.pad - 4.0f * S, lo.footerTop + 9.0f * S, 112.0f * S, 34.0f * S);
     lo.footerSound = RectF(lo.pad + 110.0f * S, lo.footerTop + 9.0f * S, 108.0f * S, 34.0f * S);
+    lo.footerAppearance = RectF(lo.pad + 216.0f * S, lo.footerTop + 9.0f * S, 100.0f * S, 34.0f * S);
 
     return lo;
 }
@@ -143,6 +146,7 @@ ManagerHit HitManager(const ManagerLayout& lo, const ManagerState& st, POINT pt)
     if (ui::HitF(lo.tabDone, pt)) return {MH_TAB_DONE, -1};
     if (ui::HitF(lo.footerAuto, pt)) return {MH_TOGGLE_AUTO, -1};
     if (ui::HitF(lo.footerSound, pt)) return {MH_TOGGLE_SOUND, -1};
+    if (ui::HitF(lo.footerAppearance, pt)) return {MH_APPEARANCE, -1};
 
     if (static_cast<float>(pt.y) < lo.listTop || static_cast<float>(pt.y) >= lo.listTop + lo.viewH) {
         return {};
@@ -461,8 +465,18 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
             ui::DrawTextAt(g, L"提示音", fx + 40.0f * S, fy - 4.0f * S, 56.0f * S, 26.0f * S,
                            12.0f * S, ui::TSRegular, ui::kInkSoft);
         }
-        ui::DrawTextAt(g, L"本地保存 · 离线运行", W - pad - 260.0f * S, lo.footerTop + 14.0f * S, 260.0f * S, 26.0f * S,
-                       11.0f * S, ui::TSRegular, ui::kMuted, StringAlignmentFar);
+        {
+            const RectF& r = lo.footerAppearance;
+            const bool hovered = st->hoverKind == MH_APPEARANCE;
+            const COLORREF ink = hovered ? ui::kAccentDark : ui::kInkSoft;
+            if (hovered) ui::FillRoundRect(g, ui::kAccentSoft, r, 12.0f * S);
+            ui::DrawSlidersIcon(g, r.X + 10 * S, r.Y + 10 * S, S, ink);
+            ui::DrawTextAt(g, L"外观设置", r.X + 31 * S, r.Y, 64 * S, r.Height, 12 * S, ui::TSRegular, ink);
+        }
+        if (W > 510 * S) {
+            ui::DrawTextAt(g, L"本地保存 · 离线运行", W - pad - 150 * S, lo.footerTop + 14 * S, 150 * S, 26 * S,
+                           11 * S, ui::TSRegular, ui::kMuted, StringAlignmentFar);
+        }
     });
 }
 
@@ -473,7 +487,7 @@ void ConfirmAndDelete(HWND owner, const std::wstring& id) {
     std::wstring title = r->title;
     if (title.size() > 70) title = title.substr(0, 69) + L"…";
     const std::wstring text = L"确定要删除「" + title + L"」吗？\n\n删除后无法恢复。";
-    const int answer = MessageBoxW(owner, text.c_str(), L"删除提醒", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    const int answer = ui::ShowMessage(owner, text.c_str(), L"删除提醒", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
     if (answer == IDYES) {
         g_app->DeleteReminder(id);
     }
@@ -504,6 +518,9 @@ void HandleManagerHit(HWND hwnd, ManagerState* st, const ManagerLayout& lo, cons
             return;
         case MH_TOGGLE_SOUND:
             g_app->ToggleSound();
+            return;
+        case MH_APPEARANCE:
+            g_app->HandleCommand(CMD_APPEARANCE);
             return;
         default:
             break;
@@ -693,7 +710,8 @@ HWND CreateManagerWindow() {
     w = std::min<int>(w, std::max<int>(MulDiv(400, dpi, 96), work.right - work.left - margin * 2));
     h = std::min<int>(h, std::max<int>(MulDiv(320, dpi, 96), work.bottom - work.top - margin * 2));
 
-    HWND hwnd = CreateWindowExW(0, kManagerClass, L"桌畔提醒 · 提醒管理", style,
+    const std::wstring caption = std::wstring(kAppName) + L" · 提醒管理";
+    HWND hwnd = CreateWindowExW(0, kManagerClass, caption.c_str(), style,
                                 CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr, g_app->hInst, nullptr);
     if (!hwnd) return nullptr;
     if (g_app->iconBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_app->iconBig));
@@ -753,9 +771,7 @@ void ManagerShow(const std::wstring& focusId) {
         st->hoverKind = MH_NONE;
         st->hoverIndex = -1;
     }
-    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-    else ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
+    ui::ShowForegroundWindow(hwnd);
     g_app->SyncWidgetZOrder();
     InvalidateRect(hwnd, nullptr, FALSE);
 }

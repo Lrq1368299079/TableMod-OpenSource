@@ -130,7 +130,7 @@ void PaintPopup(HWND hwnd, HDC dc) {
         // 顶部：品牌标记 + 关闭按钮
         const RectF mark(dp(20.0f), dp(16.0f), dp(24.0f), dp(24.0f));
         ui::DrawAppMark(g, mark);
-        ui::DrawTextAt(g, L"桌畔提醒", dp(51.0f), dp(15.0f), dp(180.0f), dp(26.0f),
+        ui::DrawTextAt(g, kAppName, dp(51.0f), dp(15.0f), dp(180.0f), dp(26.0f),
                        dp(13.0f), ui::TSBold, ui::kAccentDark);
 
         if (st->hover == PH_CLOSE) {

@@ -1,4 +1,4 @@
-# Live probe for 桌畔提醒: launches the real exe, measures a one-minute idle window,
+# Live probe for TableMod: launches the real exe, measures a one-minute idle window,
 # verifies single-instance behaviour, then closes the app through WM_CLOSE.
 param(
     [string]$Exe = (Join-Path $PSScriptRoot '..\dist\TableMod.exe'),

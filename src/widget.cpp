@@ -13,8 +13,9 @@ namespace {
 
 using namespace Gdiplus;
 
-constexpr int kWidgetWidthDip = 400;
-constexpr int kMaxVisibleItems = 4;
+constexpr int kAutoRows = 4;
+constexpr int kRowStep = 76; // 68 高的卡片和 8 间距
+constexpr int kFixedHeight = 126 + 54 - 8; // 表头和页脚，最后一行无间距
 
 enum WidgetHit : int {
     WH_NONE = 0,
@@ -22,10 +23,13 @@ enum WidgetHit : int {
     WH_NEW = 2,
     WH_MANAGE = 3,
     WH_EMPTY_NEW = 4,
+    WH_APPEARANCE = 5,
     WH_ITEM_BASE = 100
 };
 
 struct WidgetState {
+    int regionW = 0, regionH = 0;
+    float regionRadius = -1;
     int hover = 0;
     int pressed = 0;
     bool tracking = false;
@@ -44,30 +48,22 @@ struct WidgetLayout {
     bool empty = true;
 
     RectF mark;
+    RectF appearanceBtn;
     RectF pinBtn;
     RectF newBtn;
     RectF sectionLabel;
     RectF sectionRight;
-    RectF listTop;
     RectF emptyCard;
     RectF emptyBtn;
-    RectF items[kMaxVisibleItems];
     RectF footerLine;
     RectF manageBtn;
-    float listTopY = 0;
+    RectF Item(int index) const {
+        return RectF(18 * S, (126 + index * kRowStep) * S, width - 36 * S, 68 * S);
+    }
 };
 
 WidgetState* StateOf(HWND hwnd) {
     return reinterpret_cast<WidgetState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-}
-
-int PreferredHeightDip(int activeCount, int* visibleCountOut = nullptr) {
-    const int visible = std::min(std::max(activeCount, 0), kMaxVisibleItems);
-    if (visibleCountOut) *visibleCountOut = visible;
-    if (visible == 0) return 308;
-    const float listTop = 126.0f;
-    const float bottom = listTop + visible * 68.0f + (visible - 1) * 8.0f;
-    return static_cast<int>(std::ceil(bottom + 54.0f));
 }
 
 WidgetLayout BuildLayout(int dpi, int clientW, int clientH) {
@@ -77,33 +73,31 @@ WidgetLayout BuildLayout(int dpi, int clientW, int clientH) {
     const float S = lo.S;
     lo.width = static_cast<float>(clientW);
     lo.height = static_cast<float>(clientH);
-    const int active = g_app ? static_cast<int>(g_app->ActiveSorted().size()) : 0;
-    lo.visibleCount = std::min(active, kMaxVisibleItems);
+    const int active = g_app ? g_app->ActiveCount() : 0;
+    const int capacity = (MulDiv(clientH, 96, dpi) - kFixedHeight) / kRowStep;
+    lo.visibleCount = std::min(active, std::max(1, capacity));
     lo.empty = (lo.visibleCount == 0);
 
     const float pad = 18.0f * S;
     const float top = 16.0f * S;
 
     lo.mark = RectF(pad, top + 1.0f * S, 28.0f * S, 28.0f * S);
-    lo.newBtn = RectF(lo.width - pad - 78.0f * S, top - 1.0f * S, 78.0f * S, 30.0f * S);
+    const bool compactHeader = lo.width < 364 * S;
+    const float newW = (compactHeader ? 68 : 78) * S;
+    lo.newBtn = RectF(lo.width - pad - newW, top - 1.0f * S, newW, 30.0f * S);
     lo.pinBtn = RectF(lo.newBtn.X - 8.0f * S - 50.0f * S, top - 1.0f * S, 50.0f * S, 30.0f * S);
+    const float appearanceW = (compactHeader ? 40 : 64) * S;
+    lo.appearanceBtn = RectF(lo.pinBtn.X - 6 * S - appearanceW, lo.pinBtn.Y, appearanceW, lo.pinBtn.Height);
 
     lo.sectionLabel = RectF(pad, 101.0f * S, 200.0f * S, 20.0f * S);
     lo.sectionRight = RectF(lo.width - pad - 170.0f * S, 101.0f * S, 170.0f * S, 20.0f * S);
-    lo.listTopY = 126.0f * S;
-    lo.listTop = RectF(pad, lo.listTopY, lo.width - pad * 2.0f, 0.0f);
-
     if (lo.empty) {
-        lo.emptyCard = RectF(pad, lo.listTopY, lo.width - pad * 2.0f, 164.0f * S);
-        lo.emptyBtn = RectF(lo.width * 0.5f - 74.0f * S, lo.emptyCard.Y + 114.0f * S, 148.0f * S, 34.0f * S);
+        lo.emptyCard = RectF(pad, 126 * S, lo.width - pad * 2, lo.height - 144 * S);
+        const float center = lo.emptyCard.Y + lo.emptyCard.Height / 2;
+        const bool compact = lo.emptyCard.Height < 160 * S;
+        lo.emptyBtn = RectF(lo.width * 0.5f - 74 * S, center + (compact ? 9 : 32) * S, 148 * S, 34 * S);
     } else {
-        const float itemH = 68.0f * S;
-        const float gap = 8.0f * S;
-        for (int i = 0; i < lo.visibleCount; ++i) {
-            lo.items[i] = RectF(pad, lo.listTopY + i * (itemH + gap), lo.width - pad * 2.0f, itemH);
-        }
-        const float bottom = lo.listTopY + lo.visibleCount * itemH + (lo.visibleCount - 1) * gap;
-        const float footerLineY = bottom + 10.0f * S;
+        const float footerLineY = lo.height - 44 * S;
         lo.footerLine = RectF(pad, footerLineY, lo.width - pad * 2.0f, 1.0f);
         lo.manageBtn = RectF(pad - 6.0f * S, footerLineY + 3.0f * S, 104.0f * S, 27.0f * S);
     }
@@ -111,6 +105,7 @@ WidgetLayout BuildLayout(int dpi, int clientW, int clientH) {
 }
 
 int HitWidget(const WidgetLayout& lo, POINT pt) {
+    if (ui::HitF(lo.appearanceBtn, pt)) return WH_APPEARANCE;
     if (ui::HitF(lo.pinBtn, pt)) return WH_PIN;
     if (ui::HitF(lo.newBtn, pt)) return WH_NEW;
     if (lo.empty) {
@@ -118,7 +113,7 @@ int HitWidget(const WidgetLayout& lo, POINT pt) {
         return WH_NONE;
     }
     for (int i = 0; i < lo.visibleCount; ++i) {
-        if (ui::HitF(lo.items[i], pt)) return WH_ITEM_BASE + i;
+        if (ui::HitF(lo.Item(i), pt)) return WH_ITEM_BASE + i;
     }
     if (ui::HitF(lo.manageBtn, pt)) return WH_MANAGE;
     return WH_NONE;
@@ -147,182 +142,235 @@ void ClampRectToWorkArea(RECT& rc) {
     rc.bottom = rc.top + h;
 }
 
+SIZE WidgetSizeDip(const WidgetAppearance& a, const RECT& work, int dpi) {
+    const int height = a.height ? a.height : WidgetAutoHeight(g_app->ActiveCount());
+    return {std::min<LONG>(a.width, (work.right - work.left) * 96 / dpi),
+            std::min<LONG>(height, (work.bottom - work.top) * 96 / dpi)};
+}
+
+void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, int hover) {
+    const float S = lo.S;
+    const float W = lo.width;
+    const float H = lo.height;
+    const float pad = 18.0f * S;
+    const int64_t now = g_app->Now();
+
+    const COLORREF bg = RGB(a.red, a.green, a.blue);
+    // 任意 RGB 背景下，标题和次要文字分别选用有足够对比度的前景色。
+    const auto linear = [](int channel) {
+        const double v = channel / 255.0;
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    const double luminance = 0.2126 * linear(a.red) + 0.7152 * linear(a.green) + 0.0722 * linear(a.blue);
+    const bool dark = luminance < 0.18;
+    const COLORREF ink = dark ? RGB(255, 255, 255) : luminance < 0.30 ? RGB(0, 0, 0) : ui::kInk;
+    const COLORREF soft = luminance < 0.10 ? RGB(230, 233, 236) : luminance < 0.55 ? ink : ui::kInkSoft;
+    const COLORREF muted = luminance >= 0.80 ? ui::kMuted : soft;
+    const COLORREF line = luminance >= 0.80 ? ui::kBorder : soft;
+    const BYTE lineAlpha = luminance >= 0.80 ? 255 : 65;
+    const COLORREF overdueInk = luminance < 0.08 ? RGB(255, 171, 155) : luminance < 0.60 ? ink : ui::kDanger;
+
+    ui::FillRect(g, bg, RectF(0, 0, W, H));
+    ui::StrokeRoundRect(g, line, RectF(0.5f, 0.5f, W - 1.0f, H - 1.0f), a.radius * S, 1.0f, lineAlpha);
+
+    // ---------------- Header ----------------
+    ui::DrawAppMark(g, lo.mark);
+    const float brandX = lo.mark.X + 37 * S;
+    ui::DrawTextAt(g, kAppName, brandX, lo.mark.Y - S, lo.appearanceBtn.X - brandX, 30 * S,
+                   (lo.appearanceBtn.Width < 50 * S ? 12.5f : 14.5f) * S, ui::TSBold, ink);
+
+    {
+        RectF r = lo.appearanceBtn;
+        const bool hovered = hover == WH_APPEARANCE;
+        const COLORREF color = hovered ? ui::kAccentDark : soft;
+        if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, r, 15 * S);
+        if (r.Width > 50 * S) {
+            ui::DrawSlidersIcon(g, r.X + 9 * S, r.Y + 8 * S, S, color);
+            r.X += 20 * S;
+            r.Width -= 20 * S;
+        }
+        ui::DrawText(g, L"外观", r, 11.5f * S, ui::TSBold, color, StringAlignmentCenter);
+    }
+    // 置顶开关
+    {
+        const bool on = g_app->data.settings.widgetTopmost;
+        const bool hovered = hover == WH_PIN;
+        const RectF r = lo.pinBtn;
+        if (on) {
+            ui::FillRoundRect(g, hovered ? ui::kAccentSoftHover : ui::kAccentSoft, r, 15.0f * S);
+        } else if (hovered) {
+            ui::FillRoundRect(g, ui::kSurfaceAlt, r, 15.0f * S);
+        } else {
+            ui::StrokeRoundRect(g, line, RectF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), 15.0f * S, 1.0f, lineAlpha);
+        }
+        ui::DrawText(g, L"置顶", r, 11.5f * S, ui::TSBold, on ? ui::kAccentDark : hovered ? ui::kInkSoft : soft, StringAlignmentCenter);
+    }
+    // 新建按钮
+    {
+        const bool hovered = hover == WH_NEW;
+        const RectF r = lo.newBtn;
+        ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, r, 15.0f * S);
+        ui::DrawPlusIcon(g, RectF(r.X + 12.0f * S, r.Y + 8.5f * S, 13.0f * S, 13.0f * S), ui::kSurface, std::max(1.6f, 1.8f * S));
+        ui::DrawTextAt(g, L"新建", r.X + 29.0f * S, r.Y, 44.0f * S, r.Height, 12.5f * S, ui::TSBold, ui::kSurface);
+    }
+
+    // 当前时间与日期
+    ui::DrawTextAt(g, model::FormatClock(now), pad - 1.0f * S, 51.0f * S, 104.0f * S, 39.0f * S,
+                   29.0f * S, ui::TSBold, ink);
+    {
+        model::LocalDateTime d{};
+        model::LocalFromEpoch(now, d);
+        const std::wstring dateText = std::to_wstring(d.month) + L"月" + std::to_wstring(d.day) +
+                                      L"日 · " + model::WeekdayLabel(d.weekday);
+        // 将“周六”显示成更自然的“星期六”。
+        std::wstring pretty = dateText;
+        const size_t pos = pretty.find(L"周");
+        if (pos != std::wstring::npos) {
+            const std::wstring wd = model::WeekdayLabel(d.weekday);
+            pretty = std::to_wstring(d.month) + L"月" + std::to_wstring(d.day) + L"日 · 星期" + wd.substr(1);
+        }
+        ui::DrawTextAt(g, pretty, pad + 100.0f * S, 54.0f * S, 200.0f * S, 34.0f * S,
+                       13.0f * S, ui::TSRegular, muted);
+    }
+
+    const auto active = g_app->ActiveSorted();
+    int overdueCount = 0;
+    for (const Reminder* r : active) {
+        if (r->due <= now) ++overdueCount;
+    }
+
+    // ---------------- Section header ----------------
+    ui::DrawTextAt(g, L"接下来的提醒", lo.sectionLabel.X, lo.sectionLabel.Y, lo.sectionLabel.Width, lo.sectionLabel.Height,
+                   12.5f * S, ui::TSBold, soft);
+    if (!lo.empty) {
+        const std::wstring right = overdueCount > 0
+            ? std::to_wstring(overdueCount) + L" 条已逾期"
+            : std::to_wstring(active.size()) + L" 条待提醒";
+        ui::DrawTextAt(g, right, lo.sectionRight.X, lo.sectionRight.Y, lo.sectionRight.Width, lo.sectionRight.Height,
+                       11.5f * S, ui::TSRegular, overdueCount > 0 ? overdueInk : muted, StringAlignmentFar);
+    }
+
+    // ---------------- Empty state ----------------
+    if (lo.empty) {
+        ui::FillRoundRect(g, ui::kSurface, lo.emptyCard, 16.0f * S);
+        ui::StrokeRoundRect(g, ui::kBorder, RectF(lo.emptyCard.X + 0.5f, lo.emptyCard.Y + 0.5f, lo.emptyCard.Width - 1.0f, lo.emptyCard.Height - 1.0f), 16.0f * S, 1.0f);
+
+        const float buttonY = lo.emptyBtn.Y;
+        if (lo.emptyCard.Height >= 160 * S) {
+            const float cx = W * 0.5f - 20 * S;
+            const float cy = buttonY - 98 * S;
+            ui::FillRoundRect(g, ui::kAccentSoft, RectF(cx, cy, 40 * S, 40 * S), 20 * S);
+            ui::DrawClockIcon(g, RectF(cx + 10 * S, cy + 10 * S, 20 * S, 20 * S), ui::kAccentDark, std::max(1.6f, 1.8f * S));
+        }
+        ui::DrawTextAt(g, L"还没有提醒", lo.emptyCard.X, buttonY - 50 * S, lo.emptyCard.Width, 22 * S,
+                       15 * S, ui::TSBold, ui::kInk, StringAlignmentCenter);
+        ui::DrawTextAt(g, L"记下一件要紧事，到点我来叫你。", lo.emptyCard.X, buttonY - 27 * S, lo.emptyCard.Width, 19 * S,
+                       12 * S, ui::TSRegular, ui::kMuted, StringAlignmentCenter);
+
+        const bool hovered = hover == WH_EMPTY_NEW;
+        ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.emptyBtn, 17.0f * S);
+        ui::DrawText(g, L"新建第一条提醒", lo.emptyBtn, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
+        return;
+    }
+
+    // ---------------- Reminder cards ----------------
+    for (int i = 0; i < lo.visibleCount; ++i) {
+        const Reminder* r = active[static_cast<size_t>(i)];
+        const RectF card = lo.Item(i);
+        const bool hovered = hover == WH_ITEM_BASE + i;
+        const bool overdue = r->due <= now;
+
+        ui::FillRoundRect(g, hovered ? ui::kSurfaceHover : ui::kSurface, card, 15.0f * S);
+        ui::StrokeRoundRect(g, hovered ? ui::kBorderStrong : ui::kBorder,
+                            RectF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1.0f, card.Height - 1.0f),
+                            15.0f * S, 1.0f);
+
+        // 左侧小圆点：逾期用红色，普通用强调色
+        Gdiplus::SolidBrush dot(ui::C(overdue ? ui::kDanger : ui::kAccent));
+        g.FillEllipse(&dot, card.X + 14.0f * S, card.Y + 19.0f * S, 6.0f * S, 6.0f * S);
+
+        const float textX = card.X + 27.0f * S;
+        const float rightW = std::min(128.0f * S, card.Width * 0.38f);
+        const float textW = card.Width - 27.0f * S - rightW - 12.0f * S;
+
+        ui::DrawText(g, r->title, RectF(textX, card.Y + 8.0f * S, textW, 25.0f * S),
+                     15.0f * S, ui::TSBold, ui::kInk);
+
+        // 目标日期 / 时间 + 重复周期
+        std::wstring dateStr = model::FormatDateText(r->due, now);
+        const float datePx = 12.0f * S;
+        SizeF dateSize = ui::MeasureText(g, dateStr, datePx, ui::TSBold);
+        if (dateSize.Width > textW) {
+            // 窄窗口优先省去星期，跨年提醒仍显示年份。
+            if (dateStr.find(L'年') != std::wstring::npos) {
+                model::LocalDateTime d{};
+                model::LocalFromEpoch(r->due, d);
+                dateStr = std::to_wstring(d.year) + L"/" + std::to_wstring(d.month) + L"/" +
+                          std::to_wstring(d.day) + L" " + model::FormatClock(r->due);
+            } else {
+                dateStr = model::FormatShortDateTime(r->due);
+            }
+            dateSize = ui::MeasureText(g, dateStr, datePx, ui::TSBold);
+        }
+        const RectF dateRect(textX, card.Y + 36.0f * S, textW, 22.0f * S);
+        ui::DrawText(g, dateStr, dateRect, datePx, ui::TSBold, overdue ? ui::kDanger : ui::kAccentDark);
+        if (r->repeat != Repeat::None) {
+            const std::wstring meta = L" · " + model::RepeatLabel(r->repeat);
+            const float metaW = ui::MeasureText(g, meta, 11.5f * S, ui::TSRegular).Width;
+            if (dateSize.Width + metaW < textW) {
+                ui::DrawText(g, meta, RectF(textX + dateSize.Width + 1.0f * S, card.Y + 36.0f * S, textW - dateSize.Width - 2.0f * S, 22.0f * S),
+                             11.5f * S, ui::TSRegular, ui::kMuted);
+            }
+        }
+
+        // 右上：倒计时胶囊
+        const std::wstring countdown = model::HumanCountdown(r->due, now);
+        const float cdTextW = ui::MeasureText(g, countdown, 11.0f * S, ui::TSBold).Width;
+        const float chipW = std::min(rightW, cdTextW + 18.0f * S);
+        const RectF chip(card.X + card.Width - 12.0f * S - chipW, card.Y + 10.0f * S, chipW, 24.0f * S);
+        ui::FillRoundRect(g, overdue ? ui::kDangerSoft : ui::kAccentSoft, chip, 12.0f * S);
+        ui::DrawText(g, countdown, chip, 10.5f * S, ui::TSBold, overdue ? ui::kDanger : ui::kAccentDark, StringAlignmentCenter);
+
+        // 右下：提前提醒量
+        ui::DrawTextAt(g, model::LeadLabel(r->leadMinutes),
+                       card.X + card.Width - 12.0f * S - rightW, card.Y + 39.0f * S, rightW, 19.0f * S,
+                       10.5f * S, ui::TSRegular, ui::kMuted, StringAlignmentFar);
+    }
+
+    // ---------------- Footer ----------------
+    ui::FillRect(g, line, lo.footerLine, lineAlpha);
+    {
+        const bool hovered = hover == WH_MANAGE;
+        if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, lo.manageBtn, 9.0f * S);
+        ui::DrawTextAt(g, L"管理全部", lo.manageBtn.X + 8.0f * S, lo.manageBtn.Y, 72.0f * S, lo.manageBtn.Height,
+                       12.0f * S, ui::TSBold, hovered ? ui::kAccentDark : soft);
+        ui::DrawArrowRight(g, RectF(lo.manageBtn.X + 76.0f * S, lo.manageBtn.Y + 6.0f * S, 17.0f * S, 15.0f * S),
+                           hovered ? ui::kAccentDark : soft, std::max(1.4f, 1.6f * S));
+    }
+    {
+        const std::wstring countText = active.size() > static_cast<size_t>(lo.visibleCount)
+            ? L"共 " + std::to_wstring(active.size()) + L" 条 · 显示最近 " + std::to_wstring(lo.visibleCount) + L" 条"
+            : L"共 " + std::to_wstring(active.size()) + L" 条";
+        ui::DrawTextAt(g, countText, lo.manageBtn.GetRight(), lo.manageBtn.Y, W - pad - lo.manageBtn.GetRight(), lo.manageBtn.Height,
+                       11.0f * S, ui::TSRegular, muted, StringAlignmentFar);
+    }
+}
+
 void PaintWidget(HWND hwnd, HDC targetDc, WidgetState* st) {
     if (!st || !g_app) return;
-
     ui::PaintBuffered(hwnd, targetDc, [&](Graphics& g) {
         RECT client{};
         GetClientRect(hwnd, &client);
-        WidgetLayout lo = BuildLayout(static_cast<int>(GetDpiForWindow(hwnd)), client.right, client.bottom);
-        const float S = lo.S;
-        const float W = lo.width;
-        const float H = lo.height;
-        const float pad = 18.0f * S;
-        const int64_t now = g_app->Now();
-
-        ui::FillRect(g, ui::kBg, RectF(0, 0, W, H));
-        ui::StrokeRoundRect(g, ui::kBorder, RectF(0.5f, 0.5f, W - 1.0f, H - 1.0f), 18.0f * S);
-
-        // ---------------- Header ----------------
-        ui::DrawAppMark(g, lo.mark);
-        ui::DrawTextAt(g, kAppName, lo.mark.X + 37.0f * S, lo.mark.Y - 1.0f * S, 150.0f * S, 30.0f * S,
-                       14.5f * S, ui::TSBold, ui::kInk);
-
-        // 置顶开关
-        {
-            const bool on = g_app->data.settings.widgetTopmost;
-            const bool hovered = st->hover == WH_PIN;
-            const RectF r = lo.pinBtn;
-            if (on) {
-                ui::FillRoundRect(g, hovered ? ui::kAccentSoftHover : ui::kAccentSoft, r, 15.0f * S);
-            } else if (hovered) {
-                ui::FillRoundRect(g, ui::kSurfaceAlt, r, 15.0f * S);
-            } else {
-                ui::StrokeRoundRect(g, ui::kBorderStrong, RectF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), 15.0f * S, 1.0f);
-            }
-            ui::DrawText(g, L"置顶", r, 11.5f * S, ui::TSBold, on ? ui::kAccentDark : ui::kMuted, StringAlignmentCenter);
-        }
-        // 新建按钮
-        {
-            const bool hovered = st->hover == WH_NEW;
-            const RectF r = lo.newBtn;
-            ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, r, 15.0f * S);
-            ui::DrawPlusIcon(g, RectF(r.X + 12.0f * S, r.Y + 8.5f * S, 13.0f * S, 13.0f * S), ui::kSurface, std::max(1.6f, 1.8f * S));
-            ui::DrawTextAt(g, L"新建", r.X + 29.0f * S, r.Y, 44.0f * S, r.Height, 12.5f * S, ui::TSBold, ui::kSurface);
-        }
-
-        // 当前时间与日期
-        ui::DrawTextAt(g, model::FormatClock(now), pad - 1.0f * S, 51.0f * S, 104.0f * S, 39.0f * S,
-                       29.0f * S, ui::TSBold, ui::kInk);
-        {
-            model::LocalDateTime d{};
-            model::LocalFromEpoch(now, d);
-            const std::wstring dateText = std::to_wstring(d.month) + L"月" + std::to_wstring(d.day) +
-                                          L"日 · " + model::WeekdayLabel(d.weekday);
-            // 将“周六”显示成更自然的“星期六”。
-            std::wstring pretty = dateText;
-            const size_t pos = pretty.find(L"周");
-            if (pos != std::wstring::npos) {
-                const std::wstring wd = model::WeekdayLabel(d.weekday);
-                pretty = std::to_wstring(d.month) + L"月" + std::to_wstring(d.day) + L"日 · 星期" + wd.substr(1);
-            }
-            ui::DrawTextAt(g, pretty, pad + 100.0f * S, 54.0f * S, 200.0f * S, 34.0f * S,
-                           13.0f * S, ui::TSRegular, ui::kMuted);
-        }
-
-        const auto active = g_app->ActiveSorted();
-        int overdueCount = 0;
-        for (const Reminder* r : active) {
-            if (r->due <= now) ++overdueCount;
-        }
-
-        // ---------------- Section header ----------------
-        ui::DrawTextAt(g, L"接下来的提醒", lo.sectionLabel.X, lo.sectionLabel.Y, lo.sectionLabel.Width, lo.sectionLabel.Height,
-                       12.5f * S, ui::TSBold, ui::kInkSoft);
-        if (!lo.empty) {
-            const std::wstring right = overdueCount > 0
-                ? std::to_wstring(overdueCount) + L" 条已逾期"
-                : std::to_wstring(active.size()) + L" 条待提醒";
-            ui::DrawTextAt(g, right, lo.sectionRight.X, lo.sectionRight.Y, lo.sectionRight.Width, lo.sectionRight.Height,
-                           11.5f * S, ui::TSRegular, overdueCount > 0 ? ui::kDanger : ui::kMuted, StringAlignmentFar);
-        }
-
-        // ---------------- Empty state ----------------
-        if (lo.empty) {
-            ui::FillRoundRect(g, ui::kSurface, lo.emptyCard, 16.0f * S);
-            ui::StrokeRoundRect(g, ui::kBorder, RectF(lo.emptyCard.X + 0.5f, lo.emptyCard.Y + 0.5f, lo.emptyCard.Width - 1.0f, lo.emptyCard.Height - 1.0f), 16.0f * S, 1.0f);
-
-            const float circleSize = 40.0f * S;
-            const float cx = W * 0.5f - circleSize * 0.5f;
-            const float cy = lo.emptyCard.Y + 16.0f * S;
-            ui::FillRoundRect(g, ui::kAccentSoft, RectF(cx, cy, circleSize, circleSize), 20.0f * S);
-            ui::DrawClockIcon(g, RectF(cx + 10.0f * S, cy + 10.0f * S, 20.0f * S, 20.0f * S), ui::kAccentDark, std::max(1.6f, 1.8f * S));
-
-            ui::DrawTextAt(g, L"还没有提醒", lo.emptyCard.X, lo.emptyCard.Y + 64.0f * S, lo.emptyCard.Width, 22.0f * S,
-                           15.0f * S, ui::TSBold, ui::kInk, StringAlignmentCenter);
-            ui::DrawTextAt(g, L"记下一件要紧事，到点我来叫你。", lo.emptyCard.X, lo.emptyCard.Y + 87.0f * S, lo.emptyCard.Width, 19.0f * S,
-                           12.0f * S, ui::TSRegular, ui::kMuted, StringAlignmentCenter);
-
-            const bool hovered = st->hover == WH_EMPTY_NEW;
-            ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.emptyBtn, 17.0f * S);
-            ui::DrawText(g, L"新建第一条提醒", lo.emptyBtn, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
-            return;
-        }
-
-        // ---------------- Reminder cards ----------------
-        for (int i = 0; i < lo.visibleCount; ++i) {
-            const Reminder* r = active[static_cast<size_t>(i)];
-            const RectF card = lo.items[i];
-            const bool hovered = st->hover == WH_ITEM_BASE + i;
-            const bool overdue = r->due <= now;
-
-            ui::FillRoundRect(g, hovered ? ui::kSurfaceHover : ui::kSurface, card, 15.0f * S);
-            ui::StrokeRoundRect(g, hovered ? ui::kBorderStrong : ui::kBorder,
-                                RectF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1.0f, card.Height - 1.0f),
-                                15.0f * S, 1.0f);
-
-            // 左侧小圆点：逾期用红色，普通用强调色
-            Gdiplus::SolidBrush dot(ui::C(overdue ? ui::kDanger : ui::kAccent));
-            g.FillEllipse(&dot, card.X + 14.0f * S, card.Y + 19.0f * S, 6.0f * S, 6.0f * S);
-
-            const float textX = card.X + 27.0f * S;
-            const float rightW = 128.0f * S;
-            const float textW = card.Width - 27.0f * S - rightW - 12.0f * S;
-
-            ui::DrawText(g, r->title, RectF(textX, card.Y + 8.0f * S, textW, 25.0f * S),
-                         15.0f * S, ui::TSBold, ui::kInk);
-
-            // 目标日期 / 时间 + 重复周期
-            const std::wstring dateStr = model::FormatDateText(r->due, now);
-            const SizeF dateSize = ui::MeasureText(g, dateStr, 12.0f * S, ui::TSBold);
-            const RectF dateRect(textX, card.Y + 36.0f * S, textW, 22.0f * S);
-            ui::DrawText(g, dateStr, dateRect, 12.0f * S, ui::TSBold, overdue ? ui::kDanger : ui::kAccentDark);
-            if (r->repeat != Repeat::None) {
-                const std::wstring meta = L" · " + model::RepeatLabel(r->repeat);
-                const float metaW = ui::MeasureText(g, meta, 11.5f * S, ui::TSRegular).Width;
-                if (dateSize.Width + metaW < textW) {
-                    ui::DrawText(g, meta, RectF(textX + dateSize.Width + 1.0f * S, card.Y + 36.0f * S, textW - dateSize.Width - 2.0f * S, 22.0f * S),
-                                 11.5f * S, ui::TSRegular, ui::kMuted);
-                }
-            }
-
-            // 右上：倒计时胶囊
-            const std::wstring countdown = model::HumanCountdown(r->due, now);
-            const float cdTextW = ui::MeasureText(g, countdown, 11.0f * S, ui::TSBold).Width;
-            const float chipW = std::min(rightW, cdTextW + 18.0f * S);
-            const RectF chip(card.X + card.Width - 12.0f * S - chipW, card.Y + 10.0f * S, chipW, 24.0f * S);
-            ui::FillRoundRect(g, overdue ? ui::kDangerSoft : ui::kAccentSoft, chip, 12.0f * S);
-            ui::DrawText(g, countdown, chip, 10.5f * S, ui::TSBold, overdue ? ui::kDanger : ui::kAccentDark, StringAlignmentCenter);
-
-            // 右下：提前提醒量
-            ui::DrawTextAt(g, model::LeadLabel(r->leadMinutes),
-                           card.X + card.Width - 12.0f * S - rightW, card.Y + 39.0f * S, rightW, 19.0f * S,
-                           10.5f * S, ui::TSRegular, ui::kMuted, StringAlignmentFar);
-        }
-
-        // ---------------- Footer ----------------
-        ui::FillRect(g, ui::kBorder, lo.footerLine, 190);
-        {
-            const bool hovered = st->hover == WH_MANAGE;
-            if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, lo.manageBtn, 9.0f * S);
-            ui::DrawTextAt(g, L"管理全部", lo.manageBtn.X + 8.0f * S, lo.manageBtn.Y, 72.0f * S, lo.manageBtn.Height,
-                           12.0f * S, ui::TSBold, hovered ? ui::kAccentDark : ui::kInkSoft);
-            ui::DrawArrowRight(g, RectF(lo.manageBtn.X + 76.0f * S, lo.manageBtn.Y + 6.0f * S, 17.0f * S, 15.0f * S),
-                               hovered ? ui::kAccentDark : ui::kInkSoft, std::max(1.4f, 1.6f * S));
-        }
-        {
-            const std::wstring countText = active.size() > static_cast<size_t>(kMaxVisibleItems)
-                ? L"共 " + std::to_wstring(active.size()) + L" 条 · 显示最近 4 条"
-                : L"共 " + std::to_wstring(active.size()) + L" 条";
-            ui::DrawTextAt(g, countText, W - pad - 240.0f * S, lo.manageBtn.Y, 240.0f * S, lo.manageBtn.Height,
-                           11.0f * S, ui::TSRegular, ui::kMuted, StringAlignmentFar);
-        }
+        const auto lo = BuildLayout(GetDpiForWindow(hwnd), client.right, client.bottom);
+        DrawWidget(g, lo, g_app->data.settings.appearance, st->hover);
     });
 }
 
 void HandleWidgetClick(HWND hwnd, int hit) {
     if (!g_app) return;
-    if (hit == WH_PIN) {
+    if (hit == WH_APPEARANCE) {
+        g_app->HandleCommand(CMD_APPEARANCE);
+    } else if (hit == WH_PIN) {
         g_app->ToggleWidgetTopmost();
     } else if (hit == WH_NEW || hit == WH_EMPTY_NEW) {
         g_app->OpenEditor(L"");
@@ -496,12 +544,21 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 return TRUE;
             }
             break;
+        case WM_DISPLAYCHANGE:
+        case WM_SETTINGCHANGE:
+            if (g_app && g_app->initialized) WidgetRefresh();
+            break;
         case WM_DPICHANGED: {
             const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
             if (suggested) {
                 SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                              suggested->right - suggested->left, suggested->bottom - suggested->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if (suggested && g_app && g_app->widget == hwnd) {
+                g_app->data.settings.widgetX = suggested->left;
+                g_app->data.settings.widgetY = suggested->top;
+                g_app->data.settings.widgetPosSet = true;
             }
             if (st) {
                 st->hover = WH_NONE;
@@ -510,7 +567,10 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 st->dragging = false;
             }
             InvalidateRect(hwnd, nullptr, FALSE);
-            if (g_app) WidgetRefresh();
+            if (g_app && g_app->widget == hwnd) {
+                WidgetRefresh(false);
+                g_app->SaveState();
+            }
             return 0;
         }
         default:
@@ -520,6 +580,38 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 }
 
 } // namespace
+
+int WidgetAutoHeight(int activeCount) {
+    return activeCount <= 0 ? 308 : kFixedHeight + std::min(activeCount, kAutoRows) * kRowStep;
+}
+
+SIZE DrawWidgetPreview(Graphics& g, const RectF& area, const WidgetAppearance& a) {
+    RECT widget{};
+    GetWindowRect(g_app->widget, &widget);
+    MONITORINFO mi{};
+    GetMonitorWorkForRect(widget, mi);
+    const SIZE size = WidgetSizeDip(a, mi.rcWork, std::max<int>(96, GetDpiForWindow(g_app->widget)));
+    const float scale = std::min({0.75f, area.Width / size.cx, area.Height / size.cy});
+    const float x = area.X + (area.Width - size.cx * scale) / 2;
+    const float y = area.Y + (area.Height - size.cy * scale) / 2;
+    const GraphicsState saved = g.Save();
+    g.TranslateTransform(x, y);
+    g.ScaleTransform(scale, scale);
+    const RectF bounds(0, 0, static_cast<float>(size.cx), static_cast<float>(size.cy));
+    const float radius = static_cast<float>(a.radius);
+    for (int i = 1; i <= 6; ++i) {
+        RectF shadow = bounds;
+        shadow.Offset(0, 4);
+        shadow.Inflate(static_cast<float>(i), static_cast<float>(i));
+        ui::FillRoundRect(g, ui::kShadow, shadow, radius + i, 6);
+    }
+    GraphicsPath clip;
+    ui::AddRoundRect(clip, bounds, radius);
+    g.SetClip(&clip);
+    DrawWidget(g, BuildLayout(96, size.cx, size.cy), a, WH_NONE);
+    g.Restore(saved);
+    return size;
+}
 
 bool WidgetRegisterClass(HINSTANCE instance) {
     WNDCLASSEXW wc{};
@@ -536,100 +628,62 @@ bool WidgetRegisterClass(HINSTANCE instance) {
 
 HWND WidgetCreate() {
     if (!g_app) return nullptr;
-    const int dpi = GetDpiForSystem();
-    const int w = MulDiv(kWidgetWidthDip, dpi, 96);
-    const int h = MulDiv(400, dpi, 96);
+    const auto& s = g_app->data.settings;
+    // 初次刷新时使用挂件所在显示器的 DPI。
     return CreateWindowExW(WS_EX_TOOLWINDOW, kWidgetClass, L"", WS_POPUP,
-                           10, 10, w, h, nullptr, nullptr, g_app->hInst, nullptr);
+                           s.widgetPosSet ? s.widgetX : 10, s.widgetPosSet ? s.widgetY : 10,
+                           1, 1, nullptr, nullptr, g_app->hInst, nullptr);
 }
 
-void WidgetRefresh() {
+void WidgetRefresh(bool savePosition) {
     if (!g_app || !g_app->widget || !IsWindow(g_app->widget)) return;
     HWND hwnd = g_app->widget;
+    WidgetState* st = StateOf(hwnd);
+    if (!st || st->dragging) return;
+    auto& settings = g_app->data.settings;
+    const auto& a = settings.appearance;
     const int dpi = std::max(96, static_cast<int>(GetDpiForWindow(hwnd)));
-    const int activeCount = g_app->ActiveCount();
-    int visibleCount = 0;
-    const int heightDip = PreferredHeightDip(activeCount, &visibleCount);
-    const int width = MulDiv(kWidgetWidthDip, dpi, 96);
-    const int height = MulDiv(heightDip, dpi, 96);
+
+    // 工作区过小时只限制实际尺寸，保留偏好值，换回大屏幕后自动恢复。
+    const POINT pos{settings.widgetX, settings.widgetY};
+    HMONITOR monitor = settings.widgetPosSet ? MonitorFromPoint(pos, MONITOR_DEFAULTTONULL) : nullptr;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    const bool placed = monitor && GetMonitorInfoW(monitor, &mi);
+    if (!placed) SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+    const RECT& work = mi.rcWork;
+    const SIZE size = WidgetSizeDip(a, work, dpi);
+    const int width = ui::Dp(dpi, size.cx);
+    const int height = ui::Dp(dpi, size.cy);
+    if (width <= 0 || height <= 0) return;
 
     RECT old{};
     GetWindowRect(hwnd, &old);
-    auto& settings = g_app->data.settings;
-    const bool oldValid = old.right > old.left && old.bottom > old.top;
-    const bool alreadyAtSaved = settings.widgetPosSet && oldValid && old.left == settings.widgetX &&
-                                old.top == settings.widgetY;
-
-    int x = 0, y = 0;
-    bool geometryChanged = false;
-    if (!settings.widgetPosSet) {
-        RECT work{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        const int margin = MulDiv(24, dpi, 96);
-        x = work.right - width - margin;
-        y = work.bottom - height - margin;
-        geometryChanged = true;
-    } else if (alreadyAtSaved && oldValid) {
-        x = settings.widgetX;
-        y = settings.widgetY;
-        MONITORINFO mi{};
-        GetMonitorWorkForRect(old, mi);
-        const RECT& work = mi.rcWork;
-        const int oldH = old.bottom - old.top;
-        if (oldH != height) {
-            // 靠近屏幕底部时保持底边位置，否则保持顶边位置，避免内容变多时整体跳出屏幕。
-            const bool anchorBottom = (work.bottom - old.bottom) <= (old.top - work.top);
-            y = anchorBottom ? old.bottom - height : old.top;
-            geometryChanged = true;
-        }
-        const int maxX = std::max<int>(work.left, work.right - width);
-        const int maxY = std::max<int>(work.top, work.bottom - height);
-        const int cx = std::clamp<int>(x, work.left, maxX);
-        const int cy = std::clamp<int>(y, work.top, maxY);
-        if (cx != x || cy != y) geometryChanged = true;
-        x = cx;
-        y = cy;
-    } else {
-        x = settings.widgetX;
-        y = settings.widgetY;
-        RECT candidate{x, y, x + width, y + height};
-        MONITORINFO mi{};
-        GetMonitorWorkForRect(candidate, mi);
-        // 如果保存的位置在屏幕外（例如显示器被拔掉），放回主显示器右下角。
-        RECT virtualScreen{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
-                           GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                           GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
-        const int overlapW = std::max(0, std::min<int>(candidate.right, virtualScreen.right) -
-                                            std::max<int>(candidate.left, virtualScreen.left));
-        const int overlapH = std::max(0, std::min<int>(candidate.bottom, virtualScreen.bottom) -
-                                            std::max<int>(candidate.top, virtualScreen.top));
-        if (overlapW < MulDiv(80, dpi, 96) || overlapH < MulDiv(40, dpi, 96)) {
-            RECT work{};
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-            const int margin = MulDiv(24, dpi, 96);
-            x = work.right - width - margin;
-            y = work.bottom - height - margin;
-            geometryChanged = true;
-        } else {
-            const int maxX = std::max<int>(mi.rcWork.left, mi.rcWork.right - width);
-            const int maxY = std::max<int>(mi.rcWork.top, mi.rcWork.bottom - height);
-            x = std::clamp<int>(x, mi.rcWork.left, maxX);
-            y = std::clamp<int>(y, mi.rcWork.top, maxY);
-        }
+    const int margin = ui::Dp(dpi, 24);
+    int x = placed ? pos.x : work.right - width - margin;
+    int y = placed ? pos.y : work.bottom - height - margin;
+    if (placed && st->regionW && old.left == x && old.top == y) {
+        // 调整大小时保留离挂件最近的水平和垂直边距。
+        if (work.right - old.right <= old.left - work.left) x = old.right - width;
+        if (work.bottom - old.bottom <= old.top - work.top) y = old.bottom - height;
     }
-
+    x = std::clamp<int>(x, work.left, work.right - width);
+    y = std::clamp<int>(y, work.top, work.bottom - height);
     if (old.left != x || old.top != y || old.right - old.left != width || old.bottom - old.top != height) {
         SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-        geometryChanged = true;
     }
-
+    const float radius = ui::Dpf(dpi, static_cast<float>(a.radius));
+    if (st->regionW != width || st->regionH != height || st->regionRadius != radius) {
+        ui::RoundedRegionSet(hwnd, width, height, radius);
+        st->regionW = width;
+        st->regionH = height;
+        st->regionRadius = radius;
+    }
     if (!settings.widgetPosSet || settings.widgetX != x || settings.widgetY != y) {
         settings.widgetX = x;
         settings.widgetY = y;
         settings.widgetPosSet = true;
-        g_app->SaveState();
-    } else if (geometryChanged) {
-        g_app->SaveState();
+        if (savePosition) g_app->SaveState();
     }
 
     const bool visible = settings.widgetVisible;

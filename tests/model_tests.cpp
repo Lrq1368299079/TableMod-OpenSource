@@ -167,6 +167,7 @@ static void TestStorage() {
     data.settings.widgetTopmost = false;
     data.settings.soundEnabled = false;
     data.settings.autoStart = true;
+    data.settings.appearance = {528, 350, 0, 0, 64, 255};
 
     Reminder r;
     r.id = L"id-001";
@@ -196,6 +197,7 @@ static void TestStorage() {
     CHECK(!restored.settings.widgetTopmost);
     CHECK(!restored.settings.soundEnabled);
     CHECK(restored.settings.autoStart);
+    CHECK(restored.settings.appearance == data.settings.appearance);
     CHECK_EQ_LL(restored.reminders.size(), 1);
     if (!restored.reminders.empty()) {
         const Reminder& rr = restored.reminders[0];
@@ -223,6 +225,15 @@ static void TestStorage() {
     std::string escaped = "{\"version\":1,\"settings\":{},\"reminders\":[{\"id\":\"u\",\"title\":\"\\u4e2d\\ud83d\\ude00\",\"due\":1,\"repeat\":\"daily\"}]}";
     AppData esc;
     CHECK(DeserializeData(escaped, esc, error));
+    CHECK(esc.settings.appearance == WidgetAppearance{});
+    AppData appearance;
+    CHECK(DeserializeData(R"({"settings":{"widgetWidth":4294967746,"widgetHeight":247,"widgetRadius":65,
+                             "widgetBgR":-1,"widgetBgG":"90","widgetBgB":256,"soundEnabled":false}})", appearance, error));
+    CHECK(appearance.settings.appearance == WidgetAppearance{});
+    CHECK(!appearance.settings.soundEnabled);
+    CHECK(DeserializeData(R"({"settings":{"widgetWidth":320,"widgetHeight":0,"widgetRadius":64,
+                             "widgetBgR":255,"widgetBgG":0,"widgetBgB":200}})", appearance, error));
+    CHECK((appearance.settings.appearance == WidgetAppearance{320, 0, 64, 255, 0, 200}));
     CHECK_EQ_STR(esc.reminders[0].title, L"\u4e2d\U0001F600");
 
     AppData bad;
@@ -253,6 +264,7 @@ static void TestStorage() {
     CHECK(SaveData(path, data, detail));
     AppData loaded;
     CHECK(LoadData(path, loaded, detail) == LoadOutcome::Ok);
+    CHECK(loaded.settings.appearance == data.settings.appearance);
     CHECK_EQ_LL(loaded.reminders.size(), 1);
     CHECK_EQ_STR(loaded.reminders[0].title, data.reminders[0].title);
 

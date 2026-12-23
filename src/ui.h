@@ -2,10 +2,15 @@
 
 #include "app.h"
 
+namespace Gdiplus { class Graphics; class RectF; }
+
 // ---- 桌面挂件 ----
 bool WidgetRegisterClass(HINSTANCE instance);
 HWND WidgetCreate();
-void WidgetRefresh();     // 根据数据更新尺寸/位置、Z 序、显示状态并重绘
+void WidgetRefresh(bool savePosition = true);
+int WidgetAutoHeight(int activeCount);
+SIZE DrawWidgetPreview(Gdiplus::Graphics& g, const Gdiplus::RectF& area, const WidgetAppearance& appearance);
+void AppearanceShow();
 void WidgetSavePositionFromRect(const RECT& rc);
 void WidgetDestroy();
 

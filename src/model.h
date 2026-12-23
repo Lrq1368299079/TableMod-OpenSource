@@ -6,7 +6,7 @@
 #include <vector>
 
 // ---------------------------------------------------------------------------
-// 桌畔提醒 · 数据模型与时间/重复规则
+// TableMod · 数据模型与时间/重复规则
 // 所有时间戳均为 Unix 秒；日期时间按本机本地时区解释。
 // ---------------------------------------------------------------------------
 
@@ -44,6 +44,20 @@ struct Reminder {
     int64_t snoozeForDue = 0;
 };
 
+struct WidgetAppearance {
+    // 窗口尺寸和圆角用 96 DPI 下的逻辑像素保存。
+    static constexpr int minWidth = 320, maxWidth = 1000;
+    static constexpr int minHeight = 248, maxHeight = 1000;
+    static constexpr int maxRadius = 64;
+
+    int width = 400;
+    int height = 0; // 0 表示按提醒数量自动调整
+    int radius = 18;
+    int red = 245, green = 241, blue = 233;
+
+    bool operator==(const WidgetAppearance&) const = default;
+};
+
 struct Settings {
     int widgetX = 0;
     int widgetY = 0;
@@ -52,6 +66,7 @@ struct Settings {
     bool widgetTopmost = true;
     bool soundEnabled = true;
     bool autoStart = false;
+    WidgetAppearance appearance;
 };
 
 struct AppData {

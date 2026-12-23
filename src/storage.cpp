@@ -511,6 +511,13 @@ std::string SerializeData(const AppData& data) {
     out += "    \"widgetPosSet\": "; out += data.settings.widgetPosSet ? "true" : "false"; out += ",\n";
     out += "    \"widgetVisible\": "; out += data.settings.widgetVisible ? "true" : "false"; out += ",\n";
     out += "    \"widgetTopmost\": "; out += data.settings.widgetTopmost ? "true" : "false"; out += ",\n";
+    const auto& a = data.settings.appearance;
+    out += "    \"widgetWidth\": "; AppendInt(out, a.width); out += ",\n";
+    out += "    \"widgetHeight\": "; AppendInt(out, a.height); out += ",\n";
+    out += "    \"widgetRadius\": "; AppendInt(out, a.radius); out += ",\n";
+    out += "    \"widgetBgR\": "; AppendInt(out, a.red); out += ",\n";
+    out += "    \"widgetBgG\": "; AppendInt(out, a.green); out += ",\n";
+    out += "    \"widgetBgB\": "; AppendInt(out, a.blue); out += ",\n";
     out += "    \"soundEnabled\": "; out += data.settings.soundEnabled ? "true" : "false"; out += ",\n";
     out += "    \"autoStart\": "; out += data.settings.autoStart ? "true" : "false"; out += "\n";
     out += "  },\n";
@@ -548,6 +555,18 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
         s.widgetPosSet = GetBool(settings, "widgetPosSet", false);
         s.widgetVisible = GetBool(settings, "widgetVisible", true);
         s.widgetTopmost = GetBool(settings, "widgetTopmost", true);
+        // 旧版没有外观字段。缺失、类型错误或越界时只回退对应字段。
+        auto readSetting = [&](const char* key, int& value, int low, int high) {
+            const int64_t n = GetInt(settings, key, value);
+            if (n >= low && n <= high) value = static_cast<int>(n);
+        };
+        auto& a = s.appearance;
+        readSetting("widgetWidth", a.width, a.minWidth, a.maxWidth);
+        readSetting("widgetHeight", a.height, a.minHeight, a.maxHeight);
+        readSetting("widgetRadius", a.radius, 0, a.maxRadius);
+        readSetting("widgetBgR", a.red, 0, 255);
+        readSetting("widgetBgG", a.green, 0, 255);
+        readSetting("widgetBgB", a.blue, 0, 255);
         s.soundEnabled = GetBool(settings, "soundEnabled", true);
         s.autoStart = GetBool(settings, "autoStart", false);
         data.settings = s;
