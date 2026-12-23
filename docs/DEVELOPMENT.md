@@ -15,7 +15,7 @@ $msbuild = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBui
 
 - `--data-dir <路径>`：使用指定的数据目录，不读写 `%APPDATA%\TableMod`。
 - `--manager`：启动后立即打开管理窗口。
-- `--check-autostart-access` 只检查本程序对当前用户启动项的访问权限，不打开窗口或修改数据。
+- `--check-autostart-access` 只检查本程序对当前用户启动文件夹的访问权限，不打开窗口或修改数据。
 
 ## 测试与验证
 
@@ -26,7 +26,7 @@ $msbuild = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBui
 | 截图对齐及字体对比（1.2.0） | **80 通过，0 失败** | 96 DPI；按钮、短选项框、日期时间、保留的数字字段、状态胶囊、确认框、Logo 不变及字体变化；移除了四项已取消的宽高输入框对齐检查 |
 | 实际 exe 探针（1.1.0：65 秒；1.2.0：5 秒空闲） | 通过 | 真实 exe 启动、挂件窗口可见、资源占用采样、第二次启动交接并打开管理页、正常关闭、数据落盘 |
 | 数据目录回退回归测试 | **7 通过，0 失败** | 在 Roaming AppData 不可写的会话中不带参数启动 exe 副本：挂件正常出现，自动使用 exe 旁的 `TableModData\state.json`；第二次启动继续沿用；关闭后正常退出，未改动 AppData |
-| 开机自启 | **独立注册表测试通过** | 测试环境中正式版访问系统启动项时返回拒绝访问，未进行真实登录测试 |
+| 开机自启（1.2.2） | **普通用户目录实测开关通过** | 使用隔离提醒目录验证快捷方式创建、删除及设置保存，同时覆盖旧注册表启动项兼容 |
 
 更完整的日志与截图说明见 [`docs/VERIFICATION.md`](VERIFICATION.md)。
 
@@ -54,17 +54,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\fallback_probe.p
 
 ### 开机自启验证说明
 
-界面测试使用测试目录中的 `startup-test.hiv`，覆盖启用、保存、重开、关闭和路径校验。测试不会更改当前用户的真实启动项。
+界面测试使用隔离的启动文件夹和 `startup-test.hiv`，覆盖启用、保存、重开、关闭和旧注册表启动项。测试不会更改当前用户的真实启动项。
 
-要检查本机运行 TableMod 时的权限，可在项目目录下执行以下 PowerShell 命令。
+要检查本机运行 TableMod 时的权限，可将命令中的路径设为实际使用的运行副本。
 
 ```powershell
-$p = Start-Process -FilePath '.\dist\TableMod.exe' -ArgumentList '--check-autostart-access' -WindowStyle Hidden -PassThru
+$exe = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\TableMod\TableMod.exe'
+$p = Start-Process -FilePath $exe -ArgumentList '--check-autostart-access' -WindowStyle Hidden -PassThru
 $p.WaitForExit()
 $p.ExitCode
 ```
 
-返回 `0` 表示可以打开现有启动项进行读写，`5` 表示 Windows 拒绝访问。该检查不会启用自启，也不会验证登录时是否成功启动。若权限受限，请检查当前用户的系统权限及安全软件提示。
+返回 `0` 表示程序可打开当前用户的启动文件夹以创建文件。返回 `5` 表示访问被拒绝。该检查只读取权限，实际登录结果需通过注销并重新登录验证。低完整性进程写入普通用户启动文件夹会受 Windows 限制。
 
 ## 已知边界与设计取舍
 

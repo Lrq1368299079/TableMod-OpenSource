@@ -9,6 +9,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -96,9 +97,9 @@ AutoStartEntry ReadAutoStart(HKEY userRegistry) {
     return {ERROR_SUCCESS, command};
 }
 
-std::wstring KnownFolderPath(REFKNOWNFOLDERID id) {
+std::wstring KnownFolderPath(REFKNOWNFOLDERID id, DWORD flags = 0) {
     PWSTR path = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &path)) && path) {
+    if (SUCCEEDED(SHGetKnownFolderPath(id, flags, nullptr, &path)) && path) {
         std::wstring result(path);
         CoTaskMemFree(path);
         return result;
@@ -133,6 +134,97 @@ std::wstring TempDirectory() {
 
 std::wstring JoinPath(const std::wstring& base, const std::wstring& leaf) {
     return (std::filesystem::path(base) / leaf).wstring();
+}
+
+std::wstring StartupDirectory(const std::wstring& overrideDir) {
+    return overrideDir.empty() ? KnownFolderPath(FOLDERID_Startup, KF_FLAG_DONT_VERIFY) : overrideDir;
+}
+
+bool HasLowIntegrity() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+
+    DWORD bytes = 0;
+    GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &bytes);
+    std::vector<BYTE> buffer(bytes);
+    const bool read = bytes != 0 &&
+                      GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), bytes, &bytes);
+    CloseHandle(token);
+    if (!read) return false;
+
+    const PSID sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buffer.data())->Label.Sid;
+    if (!IsValidSid(sid)) return false;
+    const UCHAR count = *GetSidSubAuthorityCount(sid);
+    return count > 0 && *GetSidSubAuthority(sid, count - 1) < SECURITY_MANDATORY_MEDIUM_RID;
+}
+
+constexpr wchar_t kStartupShortcut[] = L"TableMod.lnk";
+using Microsoft::WRL::ComPtr;
+
+struct StartupShortcut {
+    HRESULT status = S_OK;
+    bool exists = false;
+    bool current = false;
+};
+
+StartupShortcut ReadStartupShortcut(const std::wstring& directory) {
+    if (directory.empty()) return {HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)};
+    const auto path = JoinPath(directory, kStartupShortcut);
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return {};
+        return {HRESULT_FROM_WIN32(error)};
+    }
+
+    ComPtr<IShellLinkW> link;
+    HRESULT status = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(link.GetAddressOf()));
+    ComPtr<IPersistFile> file;
+    if (SUCCEEDED(status)) status = link.As(&file);
+    if (SUCCEEDED(status)) status = file->Load(path.c_str(), STGM_READ);
+    if (FAILED(status)) return {status, true};
+
+    std::wstring target(32768, L'\0');
+    wchar_t arguments[2]{};
+    status = link->GetPath(target.data(), static_cast<int>(target.size()), nullptr, SLGP_RAWPATH);
+    if (FAILED(status)) return {status, true};
+    const bool current = status == S_OK && _wcsicmp(target.c_str(), GetExePath().c_str()) == 0 &&
+                         SUCCEEDED(link->GetArguments(arguments, ARRAYSIZE(arguments))) && !arguments[0];
+    return {S_OK, true, current};
+}
+
+HRESULT SetStartupShortcut(const std::wstring& directory, bool enable) {
+    if (directory.empty()) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    const auto path = JoinPath(directory, kStartupShortcut);
+    if (!enable) {
+        if (DeleteFileW(path.c_str())) return S_OK;
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(error);
+    }
+
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (error) return HRESULT_FROM_WIN32(error.value());
+
+    ComPtr<IShellLinkW> link;
+    HRESULT status = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(link.GetAddressOf()));
+    if (SUCCEEDED(status)) status = link->SetPath(GetExePath().c_str());
+    if (SUCCEEDED(status)) status = link->SetWorkingDirectory(ExecutableDirectory().c_str());
+    if (SUCCEEDED(status)) status = link->SetDescription(kAppName);
+    ComPtr<IPersistFile> file;
+    if (SUCCEEDED(status)) status = link.As(&file);
+    if (FAILED(status)) return status;
+
+    // 写入临时文件，再移动到最终位置。已有同名快捷方式时，移动会失败并保留原项。
+    const auto temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                      std::to_wstring(GetTickCount64()) + L".tmp";
+    status = file->Save(temp.c_str(), FALSE);
+    if (SUCCEEDED(status) && !MoveFileExW(temp.c_str(), path.c_str(), 0)) {
+        status = HRESULT_FROM_WIN32(GetLastError());
+    }
+    DeleteFileW(temp.c_str());
+    return status;
 }
 
 // 不是只看文件夹是否存在：真实创建一个临时文件再删除，确认当前进程拥有写入权。
@@ -373,10 +465,11 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
 
     // 保留用户在 Windows 中的选择。只有原路径已失效时才修复已开启的自启。
     const auto entry = ReadAutoStart(userRegistry);
-    if (entry.status == ERROR_SUCCESS) {
+    const auto shortcut = ReadStartupShortcut(StartupDirectory(startupDirectoryOverride));
+    if (entry.status == ERROR_SUCCESS || SUCCEEDED(shortcut.status)) {
         const bool wasEnabled = data.settings.autoStart;
-        data.settings.autoStart = entry.IsCurrent();
-        if (!data.settings.autoStart && wasEnabled && dataDirOverride.empty() && entry.IsMissingCopy() &&
+        data.settings.autoStart = shortcut.current || entry.IsCurrent();
+        if (!data.settings.autoStart && !shortcut.exists && wasEnabled && dataDirOverride.empty() && entry.IsMissingCopy() &&
             _wcsicmp(PathFindFileNameW(GetExePath().c_str()), L"TableMod.exe") == 0) {
             std::wstring detail;
             data.settings.autoStart = SetAutoStartRegistry(userRegistry, true, detail);
@@ -902,35 +995,68 @@ void App::ToggleWidgetVisible() {
 }
 
 LSTATUS App::CheckAutoStartAccess() const {
-    // 只检查本进程的读写权限。不要创建缺失的键或更改用户的开关。
-    const auto entry = ReadAutoStart(userRegistry);
-    if (entry.status != ERROR_SUCCESS) return entry.status;
-    HKEY key = nullptr;
-    const auto status = RegOpenKeyExW(userRegistry, kRunRegistryPath, 0, KEY_SET_VALUE, &key);
-    if (status == ERROR_SUCCESS) RegCloseKey(key);
-    return status;
+    const auto directory = StartupDirectory(startupDirectoryOverride);
+    if (directory.empty()) return ERROR_PATH_NOT_FOUND;
+    HANDLE handle = CreateFileW(directory.c_str(), FILE_ADD_FILE | FILE_LIST_DIRECTORY,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return GetLastError();
+    CloseHandle(handle);
+    return ERROR_SUCCESS;
 }
 
 bool App::IsAutoStartEnabled() const {
     const auto entry = ReadAutoStart(userRegistry);
-    return entry.status == ERROR_SUCCESS ? entry.IsCurrent() : data.settings.autoStart;
+    const auto shortcut = ReadStartupShortcut(StartupDirectory(startupDirectoryOverride));
+    if (entry.IsCurrent() || shortcut.current) return true;
+    return FAILED(shortcut.status) && entry.status != ERROR_SUCCESS && data.settings.autoStart;
 }
 
 void App::ToggleAutoStart() {
+    const auto directory = StartupDirectory(startupDirectoryOverride);
+    const auto shortcut = ReadStartupShortcut(directory);
     const auto entry = ReadAutoStart(userRegistry);
-    const bool target = !entry.IsCurrent();
+    const bool legacy = entry.IsCurrent();
+    const bool target = !shortcut.current && !legacy;
     std::wstring detail;
-    if (entry.status != ERROR_SUCCESS) {
-        detail = L"无法读取开机启动设置：" + FormatWindowsError(entry.status);
-    } else if (SetAutoStartRegistry(userRegistry, target, detail)) {
+    HRESULT status = shortcut.status;
+    if (SUCCEEDED(status) && target && shortcut.exists) {
+        detail = L"启动文件夹中已有同名快捷方式。请在 Windows 的启动应用中检查 TableMod。";
+    } else if (SUCCEEDED(status) && target && !entry.command.empty()) {
+        detail = L"已存在其他 TableMod 自启项。请先在 Windows 的启动应用中检查该项。";
+    } else if (SUCCEEDED(status) && (!legacy || SetAutoStartRegistry(userRegistry, false, detail))) {
+        if (target || shortcut.current) status = SetStartupShortcut(directory, target);
+    }
+    if (FAILED(status) && detail.empty()) {
+        const DWORD error = HRESULT_FACILITY(status) == FACILITY_WIN32 ? HRESULT_CODE(status) : static_cast<DWORD>(status);
+        detail = L"无法修改当前用户的启动文件夹：" + FormatWindowsError(error);
+    }
+    if (detail.empty() && IsAutoStartEnabled() == target) {
         data.settings.autoStart = target;
         SaveState();
         Tick();
         return;
     }
+    const HWND owner = manager && IsWindowVisible(manager) ? manager : nullptr;
+    if (status == E_ACCESSDENIED || status == STG_E_ACCESSDENIED) {
+        const wchar_t* message = HasLowIntegrity()
+            ? L"此 TableMod 实例以低完整性级别运行。Windows 不允许它修改登录自启。\n\n"
+              L"是否打开 Windows 的“启动应用”设置？"
+            : L"Windows 拒绝 TableMod 修改登录自启。\n\n"
+              L"是否打开 Windows 的“启动应用”设置？";
+        if (ui::ShowMessage(owner, message, kAppName, MB_YESNO | MB_ICONWARNING) == IDYES) {
+            const auto result = ShellExecuteW(owner, L"open", L"ms-settings:startupapps",
+                                              nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(result) <= 32) {
+                ui::ShowMessage(owner, L"无法打开 Windows 设置。请在 Windows 设置中进入“应用 → 启动”。",
+                                kAppName, MB_OK | MB_ICONWARNING);
+            }
+        }
+        return;
+    }
+    if (detail.empty()) detail = L"无法确认修改结果，请在 Windows 的启动应用中检查 TableMod。";
     const std::wstring text = L"无法修改开机自启设置。\n\n" + detail;
-    ui::ShowMessage(manager && IsWindowVisible(manager) ? manager : nullptr, text.c_str(),
-                    kAppName, MB_OK | MB_ICONWARNING);
+    ui::ShowMessage(owner, text.c_str(), kAppName, MB_OK | MB_ICONWARNING);
 }
 
 void App::ShowLaunchWindows(bool showManager) {

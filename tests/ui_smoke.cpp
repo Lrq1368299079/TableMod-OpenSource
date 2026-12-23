@@ -203,7 +203,7 @@ void DragWidget(HWND hwnd, int x, int y, int dx, int dy, bool cancel = false) {
     }
 }
 
-// Use a private hive in the test directory. Never toggle the user's real startup entry.
+// Keep the legacy registration in a private hive. Shortcut tests also use a private folder.
 struct TestRunKey {
     HKEY root = nullptr;
     HKEY key = nullptr;
@@ -236,11 +236,12 @@ struct TestRunKey {
 };
 
 void TestAutoStart(App& app, const TestRunKey& run) {
-    wchar_t exe[1024]{};
-    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
-    const std::wstring command = std::wstring(L"\"") + exe + L"\"";
+    const auto shortcut = std::filesystem::path(app.startupDirectoryOverride) / L"TableMod.lnk";
+    RegDeleteValueW(run.key, L"TableMod");
     SendMessageW(app.controller, WM_COMMAND, CMD_TOGGLE_AUTOSTART, 0);
-    Check(run.Matches(command) && app.IsAutoStartEnabled(), "startup menu registers quoted executable path");
+    Check(std::filesystem::is_regular_file(shortcut) && app.IsAutoStartEnabled() &&
+          RegQueryValueExW(run.key, L"TableMod", nullptr, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND,
+          "startup menu creates a shortcut without writing a Run entry");
     AppData saved;
     std::wstring detail;
     Check(LoadData(app.statePath, saved, detail) == LoadOutcome::Ok && saved.settings.autoStart,
@@ -249,11 +250,20 @@ void TestAutoStart(App& app, const TestRunKey& run) {
     GetClientRect(app.manager, &rc);
     const float scale = GetDpiForWindow(app.manager) / 96.0f;
     ClickClient(app.manager, 80 * scale, rc.bottom - 28 * scale);
-    Check(!app.IsAutoStartEnabled() &&
-          RegQueryValueExW(run.key, L"TableMod", nullptr, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND,
-          "startup manager switch removes registry value");
+    Check(!app.IsAutoStartEnabled() && !std::filesystem::exists(shortcut),
+          "startup manager switch removes the shortcut");
     Check(LoadData(app.statePath, saved, detail) == LoadOutcome::Ok && !saved.settings.autoStart,
           "startup disabled state saved");
+    wchar_t exe[1024]{};
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    const std::wstring command = std::wstring(L"\"") + exe + L"\"";
+    Check(RegSetValueExW(run.key, L"TableMod", 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()),
+                         static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS &&
+          app.IsAutoStartEnabled(), "startup recognizes a legacy Run entry for this executable");
+    app.ToggleAutoStart();
+    Check(!app.IsAutoStartEnabled() &&
+          RegQueryValueExW(run.key, L"TableMod", nullptr, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND,
+          "disabling legacy startup removes only the current executable's Run entry");
     DWORD wrongType = 1;
     Check(RegSetValueExW(run.key, L"TableMod", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&wrongType),
                          sizeof(wrongType)) == ERROR_SUCCESS && !app.IsAutoStartEnabled(),
@@ -642,7 +652,10 @@ int wmain(int argc, wchar_t** argv) {
     constexpr wchar_t otherCopy[] = L"\"C:\\Other Folder\\TableMod.exe\"";
     Check(RegSetValueExW(run.key, L"TableMod", 0, REG_SZ, reinterpret_cast<const BYTE*>(otherCopy),
                          sizeof(otherCopy)) == ERROR_SUCCESS, "startup fixture has a different program path");
-    App app(run.root);
+    const auto startupDir = std::filesystem::path(dataDir) / L"startup-fixture";
+    std::filesystem::create_directories(startupDir);
+    std::filesystem::remove(startupDir / L"TableMod.lnk");
+    App app(run.root, startupDir.wstring());
     g_app = &app;
     std::wstring error;
     if (!app.Initialize(GetModuleHandleW(nullptr), dataDir, error)) {
@@ -1059,7 +1072,7 @@ int wmain(int argc, wchar_t** argv) {
     app.Exit();
     Pump(80);
     app.Shutdown();
-    App reopened(run.root);
+    App reopened(run.root, startupDir.wstring());
     g_app = &reopened;
     Check(reopened.Initialize(GetModuleHandleW(nullptr), dataDir, error), "relaunch with saved settings");
     if (reopened.widget) {

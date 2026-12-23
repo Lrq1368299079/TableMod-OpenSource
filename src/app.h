@@ -20,7 +20,7 @@ constexpr wchar_t kEditorClass[] = L"TableMod.Editor";
 constexpr wchar_t kPopupClass[] = L"TableMod.Popup";
 
 constexpr wchar_t kAppName[] = L"TableMod";
-constexpr wchar_t kAppVersion[] = L"1.2.1";
+constexpr wchar_t kAppVersion[] = L"1.2.2";
 constexpr wchar_t kRunValueName[] = L"TableMod";
 constexpr wchar_t kMutexName[] = L"Local\\TableMod.Reminder.SingleInstance";
 
@@ -52,9 +52,11 @@ struct PopupTicket {
 
 class App {
 public:
-    explicit App(HKEY registryRoot = HKEY_CURRENT_USER) : userRegistry(registryRoot) {}
+    explicit App(HKEY registryRoot = HKEY_CURRENT_USER, const std::wstring& startupOverride = {})
+        : userRegistry(registryRoot), startupDirectoryOverride(startupOverride) {}
 
     const HKEY userRegistry;
+    const std::wstring startupDirectoryOverride;
     HINSTANCE hInst = nullptr;
 
     // 数据
