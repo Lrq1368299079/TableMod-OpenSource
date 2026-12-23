@@ -1,0 +1,28 @@
+# Build outputs
+/build/
+/dist/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+
+# Compiled files
+*.obj
+*.pdb
+*.ilk
+*.tlog
+*.exe
+
+# Temporary files
+*.log
+*.tmp
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Sensitive configuration
+.env
