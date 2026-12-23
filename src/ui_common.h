@@ -12,6 +12,22 @@ namespace ui {
 
 inline constexpr wchar_t kUiFont[] = L"Microsoft YaHei UI";
 
+struct FontChoice { std::wstring family, label; };
+const std::vector<FontChoice>& AvailableFonts();
+std::wstring ResolveFont(const std::wstring& family);
+const wchar_t* CurrentUiFont();
+class ScopedUiFont {
+public:
+    explicit ScopedUiFont(const std::wstring& family);
+    ~ScopedUiFont();
+    ScopedUiFont(const ScopedUiFont&) = delete;
+    ScopedUiFont& operator=(const ScopedUiFont&) = delete;
+private:
+    const std::wstring* previous_;
+    std::wstring family_;
+};
+
+
 constexpr COLORREF kBg = RGB(245, 241, 233);
 constexpr COLORREF kSurface = RGB(255, 253, 249);
 constexpr COLORREF kSurfaceAlt = RGB(239, 234, 225);
@@ -68,12 +84,22 @@ enum TextStyleFlags {
 // 绘制单行文字（默认省略号截断）。wrap=true 时按矩形宽度换行。
 void DrawText(Gdiplus::Graphics& g, const std::wstring& text, const Gdiplus::RectF& rect,
               float px, int style, COLORREF color, Gdiplus::StringAlignment hAlign = Gdiplus::StringAlignmentNear,
-              bool wrap = false, BYTE alpha = 255);
+              bool wrap = false, BYTE alpha = 255, const wchar_t* fixedFont = nullptr);
 void DrawTextAt(Gdiplus::Graphics& g, const std::wstring& text, float x, float y, float width, float height,
                 float px, int style, COLORREF color, Gdiplus::StringAlignment hAlign = Gdiplus::StringAlignmentNear,
-                bool wrap = false, BYTE alpha = 255);
+                bool wrap = false, BYTE alpha = 255, const wchar_t* fixedFont = nullptr);
 Gdiplus::SizeF MeasureText(Gdiplus::Graphics& g, const std::wstring& text, float px, int style);
 float MeasureWrappedHeight(Gdiplus::Graphics& g, const std::wstring& text, float width, float px, int style);
+
+// Position an icon and label as one centered group rather than aligning by fixed offsets.
+struct IconLabelLayout {
+    Gdiplus::RectF icon;
+    Gdiplus::RectF text;
+};
+IconLabelLayout CenterIconLabel(Gdiplus::Graphics& g, const Gdiplus::RectF& box,
+                                const std::wstring& text, float px, int style,
+                                float iconWidth, float iconHeight, float gap, bool trailingIcon = false);
+
 
 void DrawAppMark(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float dpiScale = 1.0f);
 void DrawClockIcon(Gdiplus::Graphics& g, const Gdiplus::RectF& r, COLORREF color, float stroke);

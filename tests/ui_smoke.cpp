@@ -145,6 +145,25 @@ void ClickClient(HWND hwnd, float x, float y) {
     SendMessageW(hwnd, WM_LBUTTONUP, 0, lp);
 }
 
+// Drag using screen coordinates so a moving left/top edge is accounted for.
+void DragWidget(HWND hwnd, int x, int y, int dx, int dy, bool cancel = false) {
+    POINT screen{x, y};
+    ClientToScreen(hwnd, &screen);
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+    screen.x += dx;
+    screen.y += dy;
+    POINT target = screen;
+    ScreenToClient(hwnd, &target);
+    SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(target.x, target.y));
+    if (cancel) {
+        SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+    } else {
+        target = screen;
+        ScreenToClient(hwnd, &target);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(target.x, target.y));
+    }
+}
+
 // Use a private hive in the test directory. Never toggle the user's real startup entry.
 struct TestRunKey {
     HKEY root = nullptr;
@@ -210,45 +229,98 @@ bool UsesYaHeiUI(HWND control) {
            (!_wcsicmp(lf.lfFaceName, L"Microsoft YaHei UI") || !wcscmp(lf.lfFaceName, L"微软雅黑 UI"));
 }
 
+bool UsesNamedFont(HWND control, const std::wstring& name) {
+    const auto font = reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0));
+    LOGFONTW lf{};
+    return font && GetObjectW(font, sizeof(lf), &lf) && !_wcsicmp(lf.lfFaceName, name.c_str());
+}
+
 bool HasCaption(HWND hwnd, const wchar_t* title) {
     wchar_t actual[128]{};
     GetWindowTextW(hwnd, actual, ARRAYSIZE(actual));
     return !wcscmp(actual, title);
 }
 
+struct MenuProbe {
+    HMENU menu = nullptr;
+    int count = 0;
+    bool themedBackground = false;
+    bool compact = false;
+    bool checksPreserved = false;
+    bool tray = false;
+    const std::wstring* snapshotDir = nullptr;
+};
+
 LRESULT CALLBACK InspectMenu(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
     if (msg == WM_INITMENUPOPUP && !HIWORD(lp)) {
-        auto menu = reinterpret_cast<HMENU>(wp);
-        int count = 0;
-        for (int i = 0; i < GetMenuItemCount(menu); ++i) {
+        auto& probe = *reinterpret_cast<MenuProbe*>(ref);
+        probe.menu = reinterpret_cast<HMENU>(wp);
+        MENUINFO info{};
+        info.cbSize = sizeof(info);
+        info.fMask = MIM_BACKGROUND;
+        LOGBRUSH brush{};
+        HIGHCONTRASTW contrast{sizeof(contrast)};
+        const bool hc = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                        (contrast.dwFlags & HCF_HIGHCONTRASTON);
+        probe.themedBackground = hc || (GetMenuInfo(probe.menu, &info) && info.hbrBack &&
+                                 GetObjectW(info.hbrBack, sizeof(brush), &brush) && brush.lbColor == ui::kBg);
+        bool checked = false;
+        for (int i = 0; i < GetMenuItemCount(probe.menu); ++i) {
             MENUITEMINFOW item{};
             item.cbSize = sizeof(item);
-            item.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_ID;
-            GetMenuItemInfoW(menu, i, TRUE, &item);
+            item.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_ID | MIIM_STATE;
+            GetMenuItemInfoW(probe.menu, i, TRUE, &item);
             if (item.fType & MFT_SEPARATOR) continue;
             const auto* name = reinterpret_cast<const MSAAMENUINFO*>(item.dwItemData);
             if (!(item.fType & MFT_OWNERDRAW) || !name || name->dwMSAASignature != MSAA_MENU_SIG ||
                 !name->cchWText || (item.wID == CMD_EXIT && wcscmp(name->pszWText, L"退出 TableMod"))) break;
-            ++count;
+            checked |= (item.fState & MFS_CHECKED) != 0;
+            ++probe.count;
         }
-        *reinterpret_cast<int*>(ref) = count;
+        probe.checksPreserved = checked;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-void TestMenu(HWND owner, int x, int expected) {
-    int count = 0;
-    SetWindowSubclass(owner, InspectMenu, 88, reinterpret_cast<DWORD_PTR>(&count));
-    SetTimer(owner, 88, 150, [](HWND, UINT, UINT_PTR, DWORD) { EndMenu(); });
+void TestMenu(HWND owner, int x, int expected, const std::wstring* snapshotDir = nullptr, bool tray = false) {
+    MenuProbe probe;
+    probe.snapshotDir = snapshotDir;
+    probe.tray = tray;
+    SetPropW(owner, L"Test.MenuProbe", &probe);
+    SetWindowSubclass(owner, InspectMenu, 88, reinterpret_cast<DWORD_PTR>(&probe));
+    SetTimer(owner, 88, 200, [](HWND hwnd, UINT, UINT_PTR, DWORD) {
+        auto& p = *static_cast<MenuProbe*>(GetPropW(hwnd, L"Test.MenuProbe"));
+        const int dpi = GetDpiForWindow(hwnd);
+        RECT first{};
+        p.compact = p.menu && GetMenuItemRect(hwnd, p.menu, 0, &first) &&
+                    first.bottom - first.top <= ui::Dp(dpi, 25) &&
+                    first.right - first.left <= ui::Dp(dpi, 180);
+        if (p.snapshotDir && p.menu && first.right > first.left) {
+            POINT center{(first.left + first.right) / 2, (first.top + first.bottom) / 2};
+            HWND popup = WindowFromPoint(center);
+            wchar_t cls[32]{};
+            if (popup && GetClassNameW(popup, cls, ARRAYSIZE(cls)) && !wcscmp(cls, L"#32768")) {
+                Snap(popup, *p.snapshotDir, p.tray ? L"19_tray_menu.png" : L"18_app_menu.png");
+            }
+        }
+        EndMenu();
+    });
     if (x) {
         const float s = GetDpiForWindow(owner) / 96.0f;
         ClickClient(owner, x * s, 295 * s);
+    } else if (tray) {
+        g_app->TrayMessage(0, WM_RBUTTONUP);
     } else {
-        g_app->ShowAppMenu(owner, {120, 120});
+        const int dpi = GetDpiForWindow(owner);
+        SendMessageW(owner, WM_RBUTTONUP, 0, MAKELPARAM(ui::Dp(dpi, 40), ui::Dp(dpi, 50)));
     }
     KillTimer(owner, 88);
     RemoveWindowSubclass(owner, InspectMenu, 88);
-    Check(x ? count == expected : count >= expected, "menu keeps readable labels and uses custom drawing");
+    RemovePropW(owner, L"Test.MenuProbe");
+    Check(probe.count == expected, "menu keeps readable labels and uses custom drawing");
+    Check(probe.themedBackground, "menu uses widget paper background or system high-contrast colors");
+    Check(probe.compact, "menu item has compact DPI-scaled height and width");
+    Check(probe.checksPreserved, "menu preserves checked item states");
 }
 
 void TestMessages(HWND owner, const std::wstring& dir) {
@@ -284,7 +356,7 @@ void TestAppearance(App& app, const std::wstring& dir) {
     HWND dialog = app.appearance;
     Check(dialog && IsWindowVisible(dialog), "manager opens appearance settings");
     if (!dialog) return;
-    Check(UsesYaHeiUI(GetDlgItem(dialog, IDC_AUTO_HEIGHT)) && UsesYaHeiUI(GetDlgItem(dialog, IDC_WIDGET_WIDTH)),
+    Check(UsesYaHeiUI(GetDlgItem(dialog, IDC_AUTO_HEIGHT)) && UsesYaHeiUI(GetDlgItem(dialog, IDC_WIDGET_RADIUS)),
           "appearance controls use Microsoft YaHei UI");
     Check(HasCaption(dialog, L"外观设置 · TableMod"), "TableMod appearance title");
     SendMessageW(app.controller, WM_COMMAND, CMD_APPEARANCE, 0);
@@ -312,16 +384,36 @@ void TestAppearance(App& app, const std::wstring& dir) {
         return rc.right == MulDiv(w, dpi, 96) && rc.bottom == MulDiv(h, dpi, 96);
     };
     Check(hasSize(400, 476) && !inCorner(), "default widget shows four rows and rounded corners");
-    SetDlgItemTextW(dialog, IDC_WIDGET_WIDTH, L"");
-    click(IDOK);
-    Check(app.appearance == dialog && GetFocus() == GetDlgItem(dialog, IDC_WIDGET_WIDTH), "blank width blocks save");
-    SetDlgItemInt(dialog, IDC_WIDGET_WIDTH, 460, FALSE);
-    click(IDC_AUTO_HEIGHT);
-    Check(IsWindowVisible(GetDlgItem(dialog, IDC_WIDGET_HEIGHT)), "manual height edit becomes visible");
-    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 247, FALSE);
-    click(IDOK);
-    Check(app.appearance == dialog && GetFocus() == GetDlgItem(dialog, IDC_WIDGET_HEIGHT), "shorter than one row blocks save");
-    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 362, FALSE);
+    Check(!GetDlgItem(dialog, IDC_WIDGET_WIDTH) && !GetDlgItem(dialog, IDC_WIDGET_HEIGHT), "width and height numeric controls removed");
+    const auto dp = [&](int value) { return MulDiv(value, dpi, 96); };
+    RECT original{};
+    GetWindowRect(app.widget, &original);
+    DragWidget(app.widget, dp(2), dp(200), -dp(60), 0);
+    RECT resized{};
+    GetWindowRect(app.widget, &resized);
+    Check(hasSize(460, 476) && resized.right == original.right && app.data.settings.appearance.height == 0,
+          "left-edge drag resizes width, anchors right and preserves automatic height");
+    DragWidget(app.widget, dp(230), dp(2), 0, dp(114));
+    GetWindowRect(app.widget, &resized);
+    Check(hasSize(460, 362) && resized.bottom == original.bottom && app.data.settings.appearance.height == 362,
+          "top-edge drag changes height with bottom anchor and selects fixed height");
+    Check(IsDlgButtonChecked(dialog, IDC_AUTO_HEIGHT) == BST_UNCHECKED, "open appearance follows dragged height mode");
+    DragWidget(app.widget, dp(458), dp(180), -dp(40), 0);
+    RECT rightDrag{};
+    GetWindowRect(app.widget, &rightDrag);
+    Check(hasSize(420, 362) && rightDrag.left == resized.left, "right-edge shrink anchors the left edge");
+    DragWidget(app.widget, dp(418), dp(180), dp(40), 0);
+    DragWidget(app.widget, dp(230), dp(360), 0, -dp(40));
+    RECT bottomDrag{};
+    GetWindowRect(app.widget, &bottomDrag);
+    Check(hasSize(460, 322) && bottomDrag.top == resized.top, "bottom-edge shrink anchors the top edge");
+    DragWidget(app.widget, dp(230), dp(320), 0, dp(40));
+    DragWidget(app.widget, dp(2), dp(180), -dp(25), 0, true);
+    Check(hasSize(460, 362) && app.data.settings.appearance.width == 460, "cancelled resize restores original size and preference");
+    AppData dragSaved;
+    std::wstring dragError;
+    Check(LoadData(app.statePath, dragSaved, dragError) == LoadOutcome::Ok && dragSaved.settings.appearance.width == 460 &&
+          dragSaved.settings.appearance.height == 362, "edge drag automatically saves dimensions to disk");
     SetDlgItemInt(dialog, IDC_WIDGET_RADIUS, 40, FALSE);
     SetDlgItemInt(dialog, IDC_BG_RED, 38, FALSE);
     SetDlgItemInt(dialog, IDC_BG_GREEN, 62, FALSE);
@@ -330,7 +422,7 @@ void TestAppearance(App& app, const std::wstring& dir) {
     Check(app.appearance == dialog && GetFocus() == GetDlgItem(dialog, IDC_BG_BLUE), "invalid RGB blocks save");
     SetDlgItemInt(dialog, IDC_BG_BLUE, 82, FALSE);
     Pump(100);
-    Check(app.data.settings.appearance == WidgetAppearance{} && hasSize(400, 476), "preview does not mutate widget");
+    Check(app.data.settings.appearance.radius == WidgetAppearance{}.radius && hasSize(460, 362), "color and radius preview does not mutate widget");
     Snap(dialog, dir, L"13_appearance_custom.png");
     click(IDOK);
     Pump(100);
@@ -338,6 +430,11 @@ void TestAppearance(App& app, const std::wstring& dir) {
     Check(!app.appearance && app.data.settings.appearance == custom, "save commits all appearance fields");
     Check(hasSize(460, 362) && !inCorner(), "fixed size and rounded region applied");
     Snap(app.widget, dir, L"14_widget_custom.png");
+    // The large rounded corner is draggable on the actual curved rim.
+    DragWidget(app.widget, dp(12), dp(12), dp(20), dp(20));
+    Check(hasSize(440, 342), "curved-corner resize works with a large radius");
+    DragWidget(app.widget, dp(12), dp(12), -dp(20), -dp(20));
+    Check(hasSize(460, 362) && app.data.settings.appearance == custom, "reverse corner drag restores fixed dimensions");
     {
         HDC screen = GetDC(nullptr);
         HDC dc = CreateCompatibleDC(screen);
@@ -369,8 +466,9 @@ void TestAppearance(App& app, const std::wstring& dir) {
     ClickClient(dialog, 235 * scale, 284 * scale);
     Check(GetDlgItemInt(dialog, IDC_WIDGET_RADIUS, nullptr, FALSE) == 0 &&
           GetDlgItemInt(dialog, IDC_BG_RED, nullptr, FALSE) == 255, "sliders update corner and RGB edit fields");
-    SetDlgItemInt(dialog, IDC_WIDGET_WIDTH, 320, FALSE);
-    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 248, FALSE);
+    // Drag the top-left corner diagonally to the minimum; use a point that is
+    // inside the rounded region (near its upper edge, not its transparent corner).
+    DragWidget(app.widget, dp(38), dp(5), dp(600), dp(600));
     click(IDOK);
     app.Tick();
     Check(hasSize(320, 248) && inCorner(), "minimum fixed size and square corners survive refresh");
@@ -379,34 +477,105 @@ void TestAppearance(App& app, const std::wstring& dir) {
     ManagerHide();
     ClickClient(app.widget, 140 * dpi / 96.0f, 30 * dpi / 96.0f);
     Check(app.appearance && IsWindowVisible(app.appearance), "compact widget opens settings from header");
-    PostMessageW(GetDlgItem(app.appearance, IDC_WIDGET_WIDTH), WM_KEYDOWN, VK_ESCAPE, 0);
+    PostMessageW(GetDlgItem(app.appearance, IDC_WIDGET_RADIUS), WM_KEYDOWN, VK_ESCAPE, 0);
     Pump(60);
     Check(!app.appearance && hasSize(320, 248), "Escape dismisses settings");
     ClickClient(app.widget, 65 * dpi / 96.0f, 220 * dpi / 96.0f);
     Check(IsWindowVisible(app.manager), "compact footer leads to manager");
     app.SetWidgetVisible(false);
     open();
-    SetDlgItemInt(dialog, IDC_WIDGET_WIDTH, 1000, FALSE);
-    SetDlgItemInt(dialog, IDC_WIDGET_HEIGHT, 1000, FALSE);
     click(IDOK);
-    Check(!IsWindowVisible(app.widget) && app.data.settings.appearance.height == 1000,
+    Check(!IsWindowVisible(app.widget) && app.data.settings.appearance.height == 248,
           "saving appearance leaves hidden widget hidden");
     app.SetWidgetVisible(true);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(MonitorFromWindow(app.widget, MONITOR_DEFAULTTONEAREST), &mi);
+    // Left/top corner can grow toward the interior of the desktop work area.
+    DragWidget(app.widget, dp(5), dp(5), -dp(2000), -dp(2000));
     GetWindowRect(app.widget, &rc);
     Check(rc.left >= mi.rcWork.left && rc.top >= mi.rcWork.top && rc.right <= mi.rcWork.right &&
-          rc.bottom <= mi.rcWork.bottom && app.data.settings.appearance.width == 1000,
-          "largest requested widget stays within work area without changing preferences");
+          rc.bottom <= mi.rcWork.bottom && app.data.settings.appearance.width <= WidgetAppearance::maxWidth &&
+          app.data.settings.appearance.width > 320 && app.data.settings.appearance.height > 248,
+          "corner expansion obeys maximum dimensions and screen work area");
+    Snap(app.widget, dir, L"25_widget_drag_expanded.png");
+    open();
+    click(IDC_AUTO_HEIGHT);
+    click(IDOK);
+    Check(app.data.settings.appearance.height == 0 && app.data.settings.appearance.width > 320,
+          "automatic height can be restored without changing dragged width");
     open();
     click(IDC_RESET_APPEARANCE);
-    SetFocus(GetDlgItem(dialog, IDC_WIDGET_WIDTH));
+    SetFocus(GetDlgItem(dialog, IDC_WIDGET_RADIUS));
     PostMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 0);
     Pump(60);
     Check(!app.appearance, "Enter saves from a numeric field");
     Check(app.data.settings.appearance == WidgetAppearance{} && hasSize(400, 476) && !inCorner(),
           "reset restores default background, radius and automatic size");
+}
+
+void TestFontAppearance(App& app, const std::wstring& dir) {
+    const auto& fonts = ui::AvailableFonts();
+    Check(fonts.size() >= 2, "installed font selector offers multiple usable fonts");
+    Check(ui::ResolveFont(L"TableMod Nonexistent 123") == WidgetAppearance::defaultFont, "missing font falls back to default");
+    if (fonts.size() < 2) return;
+    size_t selected = 1;
+    for (size_t i = 0; i < fonts.size(); ++i) if (fonts[i].family == L"SimSun" || fonts[i].family == L"KaiTi") { selected = i; break; }
+    const auto family = fonts[selected].family;
+    const auto label = fonts[selected].label;
+    Check(family != app.data.settings.appearance.fontFamily, "font fixture differs from active UI font");
+    Snap(app.widget, dir, L"20_font_before.png");
+    AppearanceShow();
+    Pump(100);
+    HWND dialog = app.appearance;
+    Check(GetDlgItem(dialog, IDC_UI_FONT) != nullptr, "appearance has keyboard-focusable font selector");
+    MenuProbe probe;
+    SetWindowSubclass(dialog, InspectMenu, 88, reinterpret_cast<DWORD_PTR>(&probe));
+    SetTimer(dialog, 88, 200, [](HWND, UINT, UINT_PTR, DWORD) { EndMenu(); });
+    SendDlgItemMessageW(dialog, IDC_UI_FONT, BM_CLICK, 0, 0);
+    KillTimer(dialog, 88);
+    RemoveWindowSubclass(dialog, InspectMenu, 88);
+    Check(probe.count == static_cast<int>(fonts.size()) && probe.themedBackground && probe.checksPreserved,
+          "font picker opens native themed menu with installed fonts and selected state");
+    SendMessageW(dialog, WM_COMMAND, CMD_UI_FONT_FIRST + selected, 0);
+    Check(HasCaption(GetDlgItem(dialog, IDC_UI_FONT), label.c_str()) && app.data.settings.appearance.fontFamily == WidgetAppearance::defaultFont,
+          "choosing font updates draft and leaves saved preference unchanged");
+    Pump(100);
+    Snap(dialog, dir, L"21_font_preview.png");
+    SendDlgItemMessageW(dialog, IDCANCEL, BM_CLICK, 0, 0);
+    Check(!app.appearance && app.data.settings.appearance.fontFamily == WidgetAppearance::defaultFont, "font cancel preserves active preference");
+    std::wstring error;
+    Check(EditorOpen(L"", error), "editor opens before live font switch");
+    HWND editor = app.editor;
+    SetDlgItemTextW(editor, 2001, L"未保存测试文字");
+    AppearanceShow();
+    Pump(100);
+    dialog = app.appearance;
+    SendMessageW(dialog, WM_COMMAND, CMD_UI_FONT_FIRST + selected, 0);
+    SendDlgItemMessageW(dialog, IDOK, BM_CLICK, 0, 0);
+    Pump(150);
+    Check(!app.appearance && app.data.settings.appearance.fontFamily == family, "save applies chosen UI font");
+    Check(app.editor == editor && HasCaption(GetDlgItem(editor, 2001), L"未保存测试文字"), "live font switch preserves open editor draft");
+    bool nativeFonts = true;
+    for (int id : {2001, 2002, 2003, 2004}) nativeFonts &= UsesNamedFont(GetDlgItem(editor, id), family);
+    Check(nativeFonts, "open editor text, date and time controls use selected font");
+    Snap(editor, dir, L"22_font_editor.png");
+    Snap(app.widget, dir, L"23_font_widget.png");
+    Snap(app.manager, dir, L"24_font_manager.png");
+    AppData saved;
+    Check(LoadData(app.statePath, saved, error) == LoadOutcome::Ok && saved.settings.appearance.fontFamily == family,
+          "font is persisted alongside reminders");
+    AppearanceShow();
+    Pump(80);
+    dialog = app.appearance;
+    Check(HasCaption(GetDlgItem(dialog, IDC_UI_FONT), label.c_str()) && UsesNamedFont(GetDlgItem(dialog, IDC_WIDGET_RADIUS), family),
+          "reopened appearance uses saved font and selected value");
+    SendDlgItemMessageW(dialog, IDC_RESET_APPEARANCE, BM_CLICK, 0, 0);
+    SendDlgItemMessageW(dialog, IDOK, BM_CLICK, 0, 0);
+    Check(app.data.settings.appearance.fontFamily == WidgetAppearance::defaultFont && UsesYaHeiUI(GetDlgItem(editor, 2001)),
+          "reset and save restores default font throughout open editor");
+    app.CloseEditor();
+    Pump(100);
 }
 
 } // namespace
@@ -451,7 +620,8 @@ int wmain(int argc, wchar_t** argv) {
     Check(IsWindowVisible(app.widget), "widget is visible on startup");
     Check(std::wstring(kAppName) == L"TableMod" && (!app.trayAdded || app.lastTrayTip.starts_with(kAppName)),
           "TableMod app and tray name");
-    TestMenu(app.widget, 0, 8);
+    TestMenu(app.widget, 0, 9, &snapDir);
+    TestMenu(app.widget, 0, 9, &snapDir, true);
     Snap(app.widget, snapDir, L"01_widget_empty.png");
     {
         const float s = GetDpiForWindow(app.widget) / 96.0f;
@@ -480,6 +650,7 @@ int wmain(int argc, wchar_t** argv) {
     TestAutoStart(app, run);
     TestMessages(app.manager, snapDir);
     TestAppearance(app, snapDir);
+    TestFontAppearance(app, snapDir);
 
     // New editor snapshot.
     Check(EditorOpen(L"", error), "new editor opens");
@@ -490,6 +661,62 @@ int wmain(int argc, wchar_t** argv) {
         Check(UsesYaHeiUI(GetDlgItem(app.editor, id)), "editor control uses Microsoft YaHei UI");
     }
     Snap(app.editor, snapDir, L"04_editor_new.png");
+    // Centered native pickers must retain their original date/time value API
+    // and editable keyboard segments, including the calendar drop-down.
+    {
+        HWND date = GetDlgItem(app.editor, 2003), time = GetDlgItem(app.editor, 2004);
+        SYSTEMTIME originalDate{}, originalTime{}, fixture{}, result{};
+        const bool read = DateTime_GetSystemtime(date, &originalDate) == GDT_VALID &&
+                          DateTime_GetSystemtime(time, &originalTime) == GDT_VALID;
+        fixture.wYear = 2030; fixture.wMonth = 4; fixture.wDay = 5;
+        fixture.wHour = 14; fixture.wMinute = 25;
+        Check(read && DateTime_SetSystemtime(date, GDT_VALID, &fixture) &&
+              DateTime_SetSystemtime(time, GDT_VALID, &fixture), "centered native pickers accept valid values");
+        wchar_t dateText[100]{}, timeText[100]{};
+        GetWindowTextW(date, dateText, ARRAYSIZE(dateText));
+        GetWindowTextW(time, timeText, ARRAYSIZE(timeText));
+        Check(std::wstring(dateText).ends_with(L"2030-04-05") && std::wstring(timeText).ends_with(L"14:25"),
+              "centered native pickers preserve visible date/time formats");
+        SetFocus(date);
+        SendMessageW(date, WM_KEYDOWN, VK_UP, 0);
+        SendMessageW(date, WM_KEYUP, VK_UP, 0);
+        Check(DateTime_GetSystemtime(date, &result) == GDT_VALID &&
+              (result.wYear != fixture.wYear || result.wMonth != fixture.wMonth || result.wDay != fixture.wDay),
+              "centered date picker retains keyboard segment editing");
+        SetFocus(time);
+        SendMessageW(time, WM_KEYDOWN, VK_UP, 0);
+        SendMessageW(time, WM_KEYUP, VK_UP, 0);
+        Check(DateTime_GetSystemtime(time, &result) == GDT_VALID &&
+              (result.wHour != fixture.wHour || result.wMinute != fixture.wMinute),
+              "centered time picker retains keyboard segment editing");
+        SetFocus(date);
+        SendMessageW(date, WM_KEYDOWN, VK_F4, 0);
+        Pump(150);
+        Check(DateTime_GetMonthCal(date) != nullptr, "centered date picker retains calendar dropdown");
+        SendMessageW(date, DTM_CLOSEMONTHCAL, 0, 0);
+        HRGN frame = CreateRectRgn(0, 0, 0, 0);
+        const bool themed = GetWindowRgn(date, frame) > NULLREGION;
+        DeleteObject(frame);
+        if (themed) {
+            const float s = GetDpiForWindow(app.editor) / 96.0f;
+            ClickClient(app.editor, 257 * s, 215 * s);
+            Pump(100);
+            Check(DateTime_GetMonthCal(date) != nullptr, "themed calendar button opens native calendar");
+            SendMessageW(date, DTM_CLOSEMONTHCAL, 0, 0);
+            SYSTEMTIME before{};
+            DateTime_GetSystemtime(time, &before);
+            ClickClient(app.editor, 415 * s, 206 * s);
+            Check(DateTime_GetSystemtime(time, &result) == GDT_VALID &&
+                  (result.wHour != before.wHour || result.wMinute != before.wMinute), "themed time up button adjusts selected segment");
+            ClickClient(app.editor, 415 * s, 224 * s);
+            Check(DateTime_GetSystemtime(time, &result) == GDT_VALID && result.wHour == before.wHour && result.wMinute == before.wMinute,
+                  "themed time down button restores selected segment");
+        }
+        DateTime_SetSystemtime(date, GDT_VALID, &originalDate);
+        DateTime_SetSystemtime(time, GDT_VALID, &originalTime);
+        SetFocus(GetDlgItem(app.editor, 2001));
+    }
+
     TestMenu(app.editor, 105, 5);
     TestMenu(app.editor, 405, static_cast<int>(model::LeadOptions().size()));
     app.CloseEditor();

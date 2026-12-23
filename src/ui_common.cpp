@@ -1,4 +1,5 @@
 #include "ui_common.h"
+#include "app.h"
 #include "resource.h"
 
 #include <algorithm>
@@ -7,10 +8,26 @@
 #include <dwmapi.h>
 #include <oleacc.h>
 #include <vector>
+#include <memory>
 
 namespace ui {
 
 namespace {
+
+thread_local const std::wstring* previewFont = nullptr;
+
+bool UsableFamily(const wchar_t* name) {
+    Gdiplus::FontFamily family(name);
+    return family.GetLastStatus() == Gdiplus::Ok && family.IsStyleAvailable(Gdiplus::FontStyleRegular);
+}
+
+int CALLBACK CollectChineseFont(const LOGFONTW* lf, const TEXTMETRICW*, DWORD type, LPARAM data) {
+    if (!(type & TRUETYPE_FONTTYPE) || lf->lfFaceName[0] == L'@') return 1;
+    auto& names = *reinterpret_cast<std::vector<std::wstring>*>(data);
+    if (std::none_of(names.begin(), names.end(), [&](const auto& n) { return !_wcsicmp(n.c_str(), lf->lfFaceName); }))
+        names.emplace_back(lf->lfFaceName);
+    return 1;
+}
 
 int MapStyle(int style) {
     int out = Gdiplus::FontStyleRegular;
@@ -20,6 +37,16 @@ int MapStyle(int style) {
     return out;
 }
 
+std::unique_ptr<Gdiplus::Font> DrawingFont(float px, int style, const wchar_t* fixedFont = nullptr) {
+    const wchar_t* name = fixedFont ? fixedFont : CurrentUiFont();
+    auto font = std::make_unique<Gdiplus::Font>(name, px, MapStyle(style), Gdiplus::UnitPixel);
+    if (font->GetLastStatus() != Gdiplus::Ok)
+        font = std::make_unique<Gdiplus::Font>(name, px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    if (font->GetLastStatus() != Gdiplus::Ok)
+        font = std::make_unique<Gdiplus::Font>(kUiFont, px, MapStyle(style), Gdiplus::UnitPixel);
+    return font;
+}
+
 void StylePen(Gdiplus::Pen& pen) {
     pen.SetStartCap(Gdiplus::LineCapRound);
     pen.SetEndCap(Gdiplus::LineCapRound);
@@ -27,6 +54,52 @@ void StylePen(Gdiplus::Pen& pen) {
 }
 
 } // namespace
+
+const std::vector<FontChoice>& AvailableFonts() {
+    static const std::vector<FontChoice> options = [] {
+        std::vector<FontChoice> out;
+        // Common Chinese and Latin UI fonts first; add other installed Chinese families.
+        const FontChoice preferred[] = {
+            {kUiFont, L"微软雅黑 UI"}, {L"Microsoft YaHei", L"微软雅黑"}, {L"DengXian", L"等线"},
+            {L"SimHei", L"黑体"}, {L"SimSun", L"宋体"}, {L"FangSong", L"仿宋"}, {L"KaiTi", L"楷体"},
+            {L"Segoe UI", L"Segoe UI"}, {L"Arial", L"Arial"}, {L"Times New Roman", L"Times New Roman"}
+        };
+        for (const auto& f : preferred) if (UsableFamily(f.family.c_str())) out.push_back(f);
+        std::vector<std::wstring> names;
+        HDC dc = GetDC(nullptr);
+        if (dc) {
+            LOGFONTW query{};
+            query.lfCharSet = GB2312_CHARSET;
+            EnumFontFamiliesExW(dc, &query, CollectChineseFont, reinterpret_cast<LPARAM>(&names), 0);
+            ReleaseDC(nullptr, dc);
+        }
+        std::sort(names.begin(), names.end());
+        for (const auto& n : names) {
+            if (!UsableFamily(n.c_str())) continue;
+            if (std::none_of(out.begin(), out.end(), [&](const auto& f) {
+                return !_wcsicmp(f.family.c_str(), n.c_str()) || !_wcsicmp(f.label.c_str(), n.c_str());
+            })) out.push_back({n, n});
+        }
+        if (out.empty()) out.push_back({kUiFont, L"微软雅黑 UI"});
+        return out;
+    }();
+    return options;
+}
+
+std::wstring ResolveFont(const std::wstring& family) {
+    const auto& fonts = AvailableFonts();
+    for (const auto& f : fonts) if (!_wcsicmp(f.family.c_str(), family.c_str()) || !_wcsicmp(f.label.c_str(), family.c_str())) return f.family;
+    return kUiFont;
+}
+
+const wchar_t* CurrentUiFont() {
+    if (previewFont) return previewFont->c_str();
+    if (g_app) return g_app->data.settings.appearance.fontFamily.c_str();
+    return kUiFont;
+}
+
+ScopedUiFont::ScopedUiFont(const std::wstring& family) : previous_(previewFont), family_(family) { previewFont = &family_; }
+ScopedUiFont::~ScopedUiFont() { previewFont = previous_; }
 
 void AddRoundRect(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& rect, float radius) {
     path.Reset();
@@ -75,9 +148,9 @@ void FillRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF& rect, 
 
 void DrawText(Gdiplus::Graphics& g, const std::wstring& text, const Gdiplus::RectF& rect,
               float px, int style, COLORREF color, Gdiplus::StringAlignment hAlign,
-              bool wrap, BYTE alpha) {
+              bool wrap, BYTE alpha, const wchar_t* fixedFont) {
     if (text.empty() || rect.Width <= 0 || rect.Height <= 0) return;
-    Gdiplus::Font font(kUiFont, px, MapStyle(style), Gdiplus::UnitPixel);
+    auto font = DrawingFont(px, style, fixedFont);
     Gdiplus::SolidBrush brush(C(color, alpha));
     Gdiplus::StringFormat fmt;
     fmt.SetAlignment(hAlign);
@@ -90,32 +163,51 @@ void DrawText(Gdiplus::Graphics& g, const std::wstring& text, const Gdiplus::Rec
         fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
         fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsNoClip);
     }
-    g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, rect, &fmt, &brush);
+    // GDI+ centers the font line box, whose visible YaHei glyphs sit slightly
+    // above its optical center at our button sizes. Correct centered labels only.
+    Gdiplus::RectF drawRect = rect;
+    if (!wrap && hAlign == Gdiplus::StringAlignmentCenter) {
+        drawRect.X += px * 0.035f;
+        drawRect.Y += px * 0.085f;
+    }
+    g.DrawString(text.c_str(), static_cast<INT>(text.size()), font.get(), drawRect, &fmt, &brush);
 }
 
 void DrawTextAt(Gdiplus::Graphics& g, const std::wstring& text, float x, float y, float width, float height,
                 float px, int style, COLORREF color, Gdiplus::StringAlignment hAlign,
-                bool wrap, BYTE alpha) {
-    DrawText(g, text, Gdiplus::RectF(x, y, width, height), px, style, color, hAlign, wrap, alpha);
+                bool wrap, BYTE alpha, const wchar_t* fixedFont) {
+    DrawText(g, text, Gdiplus::RectF(x, y, width, height), px, style, color, hAlign, wrap, alpha, fixedFont);
 }
 
 Gdiplus::SizeF MeasureText(Gdiplus::Graphics& g, const std::wstring& text, float px, int style) {
-    Gdiplus::Font font(kUiFont, px, MapStyle(style), Gdiplus::UnitPixel);
+    auto font = DrawingFont(px, style);
     Gdiplus::StringFormat fmt;
     fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
     Gdiplus::RectF bounds;
-    g.MeasureString(text.c_str(), static_cast<INT>(text.size()), &font,
+    g.MeasureString(text.c_str(), static_cast<INT>(text.size()), font.get(),
                     Gdiplus::RectF(0, 0, 10000, 1000), &fmt, &bounds);
     return Gdiplus::SizeF(bounds.Width, bounds.Height);
 }
 
+IconLabelLayout CenterIconLabel(Gdiplus::Graphics& g, const Gdiplus::RectF& box,
+                                const std::wstring& text, float px, int style,
+                                float iconWidth, float iconHeight, float gap, bool trailingIcon) {
+    const float textWidth = std::min(MeasureText(g, text, px, style).Width,
+                                     std::max(0.0f, box.Width - iconWidth - gap));
+    const float start = box.X + (box.Width - iconWidth - gap - textWidth) * 0.5f;
+    const float imageX = trailingIcon ? start + textWidth + gap : start;
+    const float textX = trailingIcon ? start : start + iconWidth + gap;
+    return {{imageX, box.Y + (box.Height - iconHeight) * 0.5f, iconWidth, iconHeight},
+            {textX, box.Y, textWidth, box.Height}};
+}
+
 float MeasureWrappedHeight(Gdiplus::Graphics& g, const std::wstring& text, float width, float px, int style) {
-    Gdiplus::Font font(kUiFont, px, MapStyle(style), Gdiplus::UnitPixel);
+    auto font = DrawingFont(px, style);
     Gdiplus::StringFormat fmt;
     fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
     fmt.SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
     Gdiplus::RectF bounds;
-    g.MeasureString(text.c_str(), static_cast<INT>(text.size()), &font,
+    g.MeasureString(text.c_str(), static_cast<INT>(text.size()), font.get(),
                     Gdiplus::RectF(0, 0, width, 4000), &fmt, &bounds);
     return bounds.Height;
 }
@@ -237,37 +329,79 @@ void ShowForegroundWindow(HWND hwnd) {
 
 namespace {
 
-// 保留原生菜单的键盘导航和读屏文本，只接管字体、行高和绘制。
+// 保留原生菜单的键盘导航、屏幕边缘定位和读屏文本；统一菜单内的视觉风格。
+constexpr float kMenuFontPx = 13.0f;
+constexpr float kMenuRowDp = 24.0f;
+constexpr float kMenuSeparatorDp = 7.0f;
+
 struct MenuLabel {
     MSAAMENUINFO accessible{};
     wchar_t text[96]{};
+    bool separator = false;
+};
+
+struct MenuAppearance {
+    std::vector<MenuLabel> labels;
+    float scale = 1.0f;
+    bool highContrast = false;
 };
 
 LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
     if ((msg == WM_MEASUREITEM || msg == WM_DRAWITEM) && wp == 0 && lp) {
-        const auto& labels = *reinterpret_cast<const std::vector<MenuLabel>*>(ref);
+        const auto& menu = *reinterpret_cast<const MenuAppearance*>(ref);
         auto* measure = msg == WM_MEASUREITEM ? reinterpret_cast<MEASUREITEMSTRUCT*>(lp) : nullptr;
         const auto* draw = msg == WM_DRAWITEM ? reinterpret_cast<DRAWITEMSTRUCT*>(lp) : nullptr;
+        if ((measure ? measure->CtlType : draw->CtlType) != ODT_MENU) return DefSubclassProc(hwnd, msg, wp, lp);
         const ULONG_PTR data = measure ? measure->itemData : draw->itemData;
-        for (const auto& label : labels) {
+        for (const auto& label : menu.labels) {
             if (data != reinterpret_cast<ULONG_PTR>(&label.accessible)) continue;
-            const float s = GetDpiForWindow(hwnd) / 96.0f;
+            const float s = menu.scale;
             if (measure) {
-                measure->itemWidth = static_cast<UINT>(std::ceil((label.accessible.cchWText * 15 + 42) * s));
-                measure->itemHeight = static_cast<UINT>(std::ceil(29 * s));
+                if (label.separator) {
+                    measure->itemWidth = 0;
+                    measure->itemHeight = static_cast<UINT>(std::ceil(kMenuSeparatorDp * s));
+                } else {
+                    // Measure actual glyphs (including Latin letters), not character count.
+                    float width = label.accessible.cchWText * kMenuFontPx * s;
+                    HDC dc = GetDC(hwnd);
+                    if (dc) {
+                        {
+                            Gdiplus::Graphics g(dc);
+                            width = MeasureText(g, label.text, kMenuFontPx * s, TSBold).Width;
+                        }
+                        ReleaseDC(hwnd, dc);
+                    }
+                    measure->itemWidth = static_cast<UINT>(std::ceil(std::max(132.0f * s, width + 34.0f * s)));
+                    measure->itemHeight = static_cast<UINT>(std::ceil(kMenuRowDp * s));
+                }
             } else {
                 const bool selected = (draw->itemState & ODS_SELECTED) != 0;
-                const COLORREF ink = GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_MENUTEXT);
+                const bool disabled = (draw->itemState & (ODS_GRAYED | ODS_DISABLED)) != 0;
+                const COLORREF bg = menu.highContrast ? GetSysColor(COLOR_MENU) : kBg;
+                const COLORREF ink = menu.highContrast
+                    ? GetSysColor(disabled ? COLOR_GRAYTEXT : selected ? COLOR_HIGHLIGHTTEXT : COLOR_MENUTEXT)
+                    : disabled ? kMuted : selected ? kAccentDark : kInk;
                 Gdiplus::Graphics g(draw->hDC);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
                 const auto r = RectFOf(draw->rcItem);
-                FillRect(g, GetSysColor(selected ? COLOR_HIGHLIGHT : COLOR_MENU), r);
-                if (draw->itemState & ODS_CHECKED) {
-                    DrawCheckIcon(g, {r.X + 6 * s, r.Y + 6 * s, 17 * s, 17 * s}, ink, 1.7f * s);
+                FillRect(g, bg, r);
+                if (label.separator) {
+                    const float y = r.Y + r.Height * 0.5f;
+                    DrawLine(g, r.X + 8 * s, y, r.GetRight() - 8 * s, y,
+                             menu.highContrast ? GetSysColor(COLOR_MENUTEXT) : kBorder, s);
+                    return TRUE;
                 }
-                DrawTextAt(g, label.text, r.X + 28 * s, r.Y, r.Width - 32 * s, r.Height,
-                           15 * s, (draw->itemState & ODS_DEFAULT) ? TSBold : TSRegular, ink);
+                if (selected) {
+                    if (menu.highContrast) FillRect(g, GetSysColor(COLOR_HIGHLIGHT), r);
+                    else FillRoundRect(g, kAccentSoft, {r.X + 3 * s, r.Y + s, r.Width - 6 * s, r.Height - 2 * s}, 6 * s);
+                }
+                if (draw->itemState & ODS_CHECKED) {
+                    const COLORREF check = menu.highContrast || disabled ? ink : kAccentDark;
+                    DrawCheckIcon(g, {r.X + 5 * s, r.Y + (r.Height - 14 * s) / 2, 14 * s, 14 * s}, check, 1.6f * s);
+                }
+                DrawTextAt(g, label.text, r.X + 23 * s, r.Y, r.Width - 29 * s, r.Height,
+                           kMenuFontPx * s, (draw->itemState & ODS_DEFAULT) ? TSBold : TSRegular, ink);
             }
             return TRUE;
         }
@@ -278,19 +412,39 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, D
 } // namespace
 
 int ShowPopupMenu(HWND owner, HMENU menu, POINT pt) {
-    std::vector<MenuLabel> labels(std::max(0, GetMenuItemCount(menu)));
-    const auto ref = reinterpret_cast<DWORD_PTR>(&labels);
+    MenuAppearance appearance;
+    appearance.labels.resize(std::max(0, GetMenuItemCount(menu)));
+    appearance.scale = std::max(96u, GetDpiForWindow(owner)) / 96.0f;
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    appearance.highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                              (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    const auto ref = reinterpret_cast<DWORD_PTR>(&appearance);
     const bool subclassed = SetWindowSubclass(owner, MenuProc, ref, ref) != FALSE;
+    HBRUSH background = nullptr;
     if (subclassed) {
-        for (UINT i = 0; i < labels.size(); ++i) {
-            auto& entry = labels[i];
-            const int length = GetMenuStringW(menu, i, entry.text, ARRAYSIZE(entry.text), MF_BYPOSITION);
-            if (!length) continue; // 分隔线
-            entry.accessible = {MSAA_MENU_SIG, static_cast<DWORD>(length), entry.text};
+        // The brush must outlive the menu; release it only after DestroyMenu.
+        if (!appearance.highContrast) {
+            background = CreateSolidBrush(kBg);
+            if (background) {
+                MENUINFO info{};
+                info.cbSize = sizeof(info);
+                info.fMask = MIM_BACKGROUND;
+                info.hbrBack = background;
+                SetMenuInfo(menu, &info);
+            }
+        }
+        for (UINT i = 0; i < appearance.labels.size(); ++i) {
+            auto& entry = appearance.labels[i];
             MENUITEMINFOW item{};
             item.cbSize = sizeof(item);
+            item.fMask = MIIM_FTYPE;
+            if (!GetMenuItemInfoW(menu, i, TRUE, &item)) continue;
+            entry.separator = (item.fType & MFT_SEPARATOR) != 0;
+            const int length = GetMenuStringW(menu, i, entry.text, ARRAYSIZE(entry.text), MF_BYPOSITION);
+            if (!length && !entry.separator) continue;
+            entry.accessible = {MSAA_MENU_SIG, static_cast<DWORD>(length), entry.text};
             item.fMask = MIIM_FTYPE | MIIM_DATA;
-            item.fType = MFT_OWNERDRAW;
+            item.fType |= MFT_OWNERDRAW;
             item.dwItemData = reinterpret_cast<ULONG_PTR>(&entry.accessible);
             SetMenuItemInfoW(menu, i, TRUE, &item);
         }
@@ -301,6 +455,7 @@ int ShowPopupMenu(HWND owner, HMENU menu, POINT pt) {
     if (subclassed) RemoveWindowSubclass(owner, MenuProc, ref);
     PostMessageW(owner, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    if (background) DeleteObject(background);
     return command;
 }
 
@@ -315,6 +470,11 @@ int ShowMessage(HWND owner, const wchar_t* text, const wchar_t* title, UINT flag
         if (msg == WM_INITDIALOG) {
             const auto& m = *reinterpret_cast<const Message*>(lp);
             SetWindowTextW(dlg, m.title);
+            const HFONT font = CreateUiFont(Dp(GetDpiForWindow(dlg), 14));
+            if (font) {
+                SetPropW(dlg, L"TableMod.MessageFont", font);
+                for (int id : {IDC_MESSAGE_TEXT, IDYES, IDOK}) SetControlFont(GetDlgItem(dlg, id), font);
+            }
             ApplyLightTitleBar(dlg, GetSysColor(COLOR_3DFACE));
             const bool confirm = (m.flags & MB_TYPEMASK) == MB_YESNO;
             if (confirm) SetDlgItemTextW(dlg, IDOK, L"否(&N)");
@@ -345,6 +505,9 @@ int ShowMessage(HWND owner, const wchar_t* text, const wchar_t* title, UINT flag
             SetFocus(GetDlgItem(dlg, IDOK)); // 放弃编辑或删除提醒时，默认选“否”。
             return FALSE;
         }
+        if (msg == WM_NCDESTROY) {
+            if (HFONT font = reinterpret_cast<HFONT>(RemovePropW(dlg, L"TableMod.MessageFont"))) DeleteObject(font);
+        }
         if (msg == WM_COMMAND) {
             const int id = LOWORD(wp);
             if (id == IDYES || id == IDOK || id == IDCANCEL) {
@@ -371,7 +534,7 @@ HFONT CreateUiFont(int pixelHeight, int weight, bool italic) {
     lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
     lf.lfQuality = CLEARTYPE_QUALITY;
     lf.lfPitchAndFamily = DEFAULT_PITCH | FF_SWISS;
-    wcscpy_s(lf.lfFaceName, kUiFont);
+    wcsncpy_s(lf.lfFaceName, CurrentUiFont(), _TRUNCATE);
     return CreateFontIndirectW(&lf);
 }
 

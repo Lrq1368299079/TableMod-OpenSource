@@ -26,7 +26,10 @@ enum EditorHover : int {
     EH_REPEAT = 1,
     EH_LEAD = 2,
     EH_SAVE = 3,
-    EH_CANCEL = 4
+    EH_CANCEL = 4,
+    EH_DATE = 5,
+    EH_TIME_UP = 6,
+    EH_TIME_DOWN = 7
 };
 
 struct EditorInit {
@@ -53,6 +56,7 @@ struct EditorState {
     HFONT fontInput = nullptr;
     HFONT fontPicker = nullptr;
     HBRUSH fieldBrush = nullptr;
+    bool themedDate = false, themedTime = false;
 
     bool previewValid = false;
     std::wstring previewError;
@@ -136,6 +140,53 @@ void UpdateFonts(HWND hwnd, EditorState* st) {
     if (oldPicker) DeleteObject(oldPicker);
 }
 
+// Date/time pickers have no ES_CENTER style. Use a measured literal prefix in
+// their supported format string, preserving the original editable date/time
+// segments, drop-down calendar, spinner, and SYSTEMTIME data API.
+void CenterPickerValue(HWND picker, HFONT font, const wchar_t* format, const wchar_t* sample) {
+    RECT rc{};
+    GetClientRect(picker, &rc);
+    HDC dc = GetDC(picker);
+    if (!dc || !font) {
+        if (dc) ReleaseDC(picker, dc);
+        DateTime_SetFormat(picker, format);
+        return;
+    }
+    HGDIOBJ previous = SelectObject(dc, font);
+    SIZE text{}, space{};
+    const bool measured = GetTextExtentPoint32W(dc, sample, static_cast<int>(wcslen(sample)), &text) &&
+                          GetTextExtentPoint32W(dc, L" ", 1, &space) && space.cx > 0;
+    SelectObject(dc, previous);
+    ReleaseDC(picker, dc);
+    if (!measured) {
+        DateTime_SetFormat(picker, format);
+        return;
+    }
+    const int dpi = GetDpiForWindow(picker);
+    const float left = (rc.right - rc.left - text.cx) * 0.5f - ui::Dp(dpi, 2);
+    const int spaces = std::clamp(static_cast<int>(std::lround(left / space.cx)), 0, 64);
+    const std::wstring centered = spaces ? L"'" + std::wstring(spaces, L' ') + L"'" + format : std::wstring(format);
+    if (!DateTime_SetFormat(picker, centered.c_str())) DateTime_SetFormat(picker, format);
+}
+
+// Retain the native date/time value editor (and selection/caret), but expose
+// the application's rounded frame and buttons around its inner text region.
+// High-contrast mode keeps the complete native controls.
+bool ThemePickerFrame(HWND picker, int dpi) {
+    HIGHCONTRASTW hc{sizeof(hc)};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) {
+        SetWindowRgn(picker, nullptr, TRUE);
+        return false;
+    }
+    RECT r{};
+    GetClientRect(picker, &r);
+    HRGN region = CreateRectRgn(ui::Dp(dpi, 5), ui::Dp(dpi, 6),
+                                r.right - ui::Dp(dpi, 35), r.bottom - ui::Dp(dpi, 6));
+    if (!region) return false;
+    if (!SetWindowRgn(picker, region, TRUE)) { DeleteObject(region); return false; }
+    return true;
+}
+
 void LayoutChildren(HWND hwnd, EditorState* st) {
     if (!st) return;
     const EditorLayout lo = BuildEditorLayout(hwnd, st);
@@ -159,12 +210,16 @@ void LayoutChildren(HWND hwnd, EditorState* st) {
                      static_cast<int>(lo.dateField.X), static_cast<int>(lo.dateField.Y),
                      static_cast<int>(lo.dateField.Width), static_cast<int>(lo.dateField.Height),
                      SWP_NOZORDER | SWP_NOACTIVATE);
+        CenterPickerValue(st->datePicker, st->fontPicker, L"yyyy-MM-dd", L"2000-00-00");
+        st->themedDate = ThemePickerFrame(st->datePicker, lo.dpi);
     }
     if (st->timePicker) {
         SetWindowPos(st->timePicker, nullptr,
                      static_cast<int>(lo.timeField.X), static_cast<int>(lo.timeField.Y),
                      static_cast<int>(lo.timeField.Width), static_cast<int>(lo.timeField.Height),
                      SWP_NOZORDER | SWP_NOACTIVATE);
+        CenterPickerValue(st->timePicker, st->fontPicker, L"HH:mm", L"00:00");
+        st->themedTime = ThemePickerFrame(st->timePicker, lo.dpi);
     }
 }
 
@@ -351,6 +406,9 @@ void OpenLeadMenu(HWND hwnd, EditorState* st, const EditorLayout& lo) {
 }
 
 int EditorHit(const EditorLayout& lo, POINT pt) {
+    if (ui::HitF(lo.dateField, pt) && pt.x >= lo.dateField.GetRight() - 35 * lo.S) return EH_DATE;
+    if (ui::HitF(lo.timeField, pt) && pt.x >= lo.timeField.GetRight() - 35 * lo.S)
+        return pt.y < lo.timeField.Y + lo.timeField.Height / 2 ? EH_TIME_UP : EH_TIME_DOWN;
     if (ui::HitF(lo.repeatField, pt)) return EH_REPEAT;
     if (ui::HitF(lo.leadField, pt)) return EH_LEAD;
     if (ui::HitF(lo.saveBtn, pt)) return EH_SAVE;
@@ -398,15 +456,39 @@ void PaintEditor(HWND hwnd, HDC targetDc, EditorState* st) {
 
         // 标题输入框
         DrawEditorField(g, lo.titleField, S, false, focus == st->titleEdit);
-        // 日期时间框（原生控件覆盖其上，背景只用于视觉边缘）
-        DrawEditorField(g, lo.dateField, S, false, focus == st->datePicker);
-        DrawEditorField(g, lo.timeField, S, false, focus == st->timePicker);
+        // 日期与时间：保留原生编辑区，外框、日历和微调按钮使用 TableMod 视觉规范。
+        DrawEditorField(g, lo.dateField, S, st->hover == EH_DATE, focus == st->datePicker);
+        DrawEditorField(g, lo.timeField, S, st->hover == EH_TIME_UP || st->hover == EH_TIME_DOWN, focus == st->timePicker);
+        if (st->themedDate) {
+            const RectF b(lo.dateField.GetRight() - 33 * S, lo.dateField.Y + 5 * S, 28 * S, lo.dateField.Height - 10 * S);
+            ui::FillRoundRect(g, st->hover == EH_DATE ? ui::kAccentSoftHover : ui::kAccentSoft, b, 7 * S);
+            const float x = b.X + (b.Width - 16 * S) / 2, y = b.Y + (b.Height - 16 * S) / 2;
+            ui::StrokeRoundRect(g, ui::kAccentDark, {x, y + 2 * S, 16 * S, 13 * S}, 3 * S, 1.4f * S);
+            ui::DrawLine(g, x + 1 * S, y + 6 * S, x + 15 * S, y + 6 * S, ui::kAccentDark, 1.3f * S);
+            ui::DrawLine(g, x + 4 * S, y, x + 4 * S, y + 4 * S, ui::kAccentDark, 1.5f * S);
+            ui::DrawLine(g, x + 12 * S, y, x + 12 * S, y + 4 * S, ui::kAccentDark, 1.5f * S);
+        }
+        if (st->themedTime) {
+            const RectF b(lo.timeField.GetRight() - 33 * S, lo.timeField.Y + 5 * S, 28 * S, lo.timeField.Height - 10 * S);
+            ui::FillRoundRect(g, ui::kAccentSoft, b, 7 * S);
+            for (int i = 0; i < 2; ++i) {
+                const RectF half(b.X, b.Y + i * b.Height / 2, b.Width, b.Height / 2);
+                if (st->hover == (i ? EH_TIME_DOWN : EH_TIME_UP)) ui::FillRoundRect(g, ui::kAccentSoftHover, half, 5 * S);
+                const float cx = half.X + half.Width / 2, cy = half.Y + half.Height / 2;
+                const float d = i ? 1.0f : -1.0f;
+                ui::DrawLine(g, cx - 4 * S, cy - d * 2 * S, cx, cy + d * 2 * S, ui::kAccentDark, 1.5f * S);
+                ui::DrawLine(g, cx, cy + d * 2 * S, cx + 4 * S, cy - d * 2 * S, ui::kAccentDark, 1.5f * S);
+            }
+            ui::DrawLine(g, b.X + 4 * S, b.Y + b.Height / 2, b.GetRight() - 4 * S, b.Y + b.Height / 2, ui::kBorderStrong, 0.8f * S);
+        }
 
         // 重复 / 提前提醒 自绘下拉框
         auto dropdown = [&](const RectF& r, const std::wstring& value, bool hovered, int hoverId) {
             DrawEditorField(g, r, S, hovered, false);
-            ui::DrawTextAt(g, value, r.X + 13.0f * S, r.Y, r.Width - 48.0f * S, r.Height,
-                           13.5f * S, ui::TSRegular, ui::kInk);
+            // Keep equal left/right reserves so short selections are centered in the field,
+            // with an independent chevron at the right.
+            ui::DrawTextAt(g, value, r.X + 35 * S, r.Y, r.Width - 70 * S, r.Height,
+                           13.5f * S, ui::TSRegular, ui::kInk, StringAlignmentCenter);
             ui::DrawChevronDown(g, RectF(r.X + r.Width - 30.0f * S, r.Y + 10.0f * S, 15.0f * S, 22.0f * S),
                                 hovered ? ui::kAccentDark : ui::kMuted, std::max(1.5f, 1.6f * S));
             (void)hoverId;
@@ -721,7 +803,20 @@ LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const EditorLayout lo = BuildEditorLayout(hwnd, st);
             const int hit = EditorHit(lo, pt);
-            if (hit == EH_REPEAT) {
+            if (hit == EH_DATE && st->themedDate) {
+                SetFocus(st->datePicker);
+                SendMessageW(st->datePicker, WM_KEYDOWN, VK_F4, 0);
+                SendMessageW(st->datePicker, WM_KEYUP, VK_F4, 0);
+            } else if ((hit == EH_TIME_UP || hit == EH_TIME_DOWN) && st->themedTime) {
+                SetFocus(st->timePicker);
+                const WPARAM key = hit == EH_TIME_UP ? VK_UP : VK_DOWN;
+                SendMessageW(st->timePicker, WM_KEYDOWN, key, 0);
+                SendMessageW(st->timePicker, WM_KEYUP, key, 0);
+            } else if (ui::HitF(lo.dateField, pt)) {
+                SetFocus(st->datePicker);
+            } else if (ui::HitF(lo.timeField, pt)) {
+                SetFocus(st->timePicker);
+            } else if (hit == EH_REPEAT) {
                 SetFocus(hwnd);
                 st->hover = EH_NONE;
                 InvalidateEditor(hwnd);
@@ -909,6 +1004,18 @@ void EditorRefreshPreview() {
     if (!g_app || !g_app->editor || !IsWindow(g_app->editor)) return;
     EditorState* st = StateOf(g_app->editor);
     if (!st) return;
+    UpdatePreview(g_app->editor, st);
+    InvalidateEditor(g_app->editor);
+}
+
+void EditorRefreshFont() {
+    if (!g_app || !g_app->editor || !IsWindow(g_app->editor)) return;
+    EditorState* st = StateOf(g_app->editor);
+    if (!st) return;
+    const bool filling = st->filling;
+    st->filling = true;
+    ApplyDpi(g_app->editor, st);
+    st->filling = filling;
     UpdatePreview(g_app->editor, st);
     InvalidateEditor(g_app->editor);
 }

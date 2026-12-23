@@ -167,7 +167,7 @@ static void TestStorage() {
     data.settings.widgetTopmost = false;
     data.settings.soundEnabled = false;
     data.settings.autoStart = true;
-    data.settings.appearance = {528, 350, 0, 0, 64, 255};
+    data.settings.appearance = {528, 350, 0, 0, 64, 255, L"SimSun"};
 
     Reminder r;
     r.id = L"id-001";
@@ -234,6 +234,14 @@ static void TestStorage() {
     CHECK(DeserializeData(R"({"settings":{"widgetWidth":320,"widgetHeight":0,"widgetRadius":64,
                              "widgetBgR":255,"widgetBgG":0,"widgetBgB":200}})", appearance, error));
     CHECK((appearance.settings.appearance == WidgetAppearance{320, 0, 64, 255, 0, 200}));
+    CHECK(DeserializeData(R"({"settings":{"fontFamily":"  Microsoft YaHei  "}})", appearance, error));
+    CHECK_EQ_STR(appearance.settings.appearance.fontFamily, L"Microsoft YaHei");
+    for (const auto* invalid : {R"({"settings":{"fontFamily":123}})", R"({"settings":{"fontFamily":""}})",
+                               R"({"settings":{"fontFamily":"invalid\nfont"}})",
+                               R"({"settings":{"fontFamily":"123456789012345678901234567890123456"}})"}) {
+        CHECK(DeserializeData(invalid, appearance, error));
+        CHECK_EQ_STR(appearance.settings.appearance.fontFamily, WidgetAppearance::defaultFont);
+    }
     CHECK_EQ_STR(esc.reminders[0].title, L"\u4e2d\U0001F600");
 
     AppData bad;

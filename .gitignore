@@ -27,3 +27,6 @@ Desktop.ini
 
 # Sensitive configuration
 .env
+
+# Local version archives
+/versions/

@@ -394,6 +394,8 @@ bool App::Initialize(HINSTANCE instance, const std::wstring& dataDirOverride, st
         return false;
     }
 
+    data.settings.appearance.fontFamily = ui::ResolveFont(data.settings.appearance.fontFamily);
+
     WNDCLASSEXW controllerClass{};
     controllerClass.cbSize = sizeof(controllerClass);
     controllerClass.lpfnWndProc = &App::ControllerWndProc;

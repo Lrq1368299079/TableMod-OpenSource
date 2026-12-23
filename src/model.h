@@ -54,6 +54,8 @@ struct WidgetAppearance {
     int height = 0; // 0 表示按提醒数量自动调整
     int radius = 18;
     int red = 245, green = 241, blue = 233;
+    static constexpr wchar_t defaultFont[] = L"Microsoft YaHei UI";
+    std::wstring fontFamily = defaultFont;
 
     bool operator==(const WidgetAppearance&) const = default;
 };

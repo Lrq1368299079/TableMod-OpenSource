@@ -37,7 +37,12 @@ struct WidgetState {
     bool dragging = false;
     POINT dragStartScreen{};
     RECT dragStartWindow{};
+    unsigned resizeEdges = 0;
+    int resizeDpi = 96;
+    RECT resizeWork{};
 };
+
+enum ResizeEdge : unsigned { RE_LEFT = 1, RE_RIGHT = 2, RE_TOP = 4, RE_BOTTOM = 8 };
 
 struct WidgetLayout {
     int dpi = 96;
@@ -142,6 +147,123 @@ void ClampRectToWorkArea(RECT& rc) {
     rc.bottom = rc.top + h;
 }
 
+// Keep the frameless rounded window while offering standard edge/corner cursors.
+unsigned ResizeHit(HWND hwnd, POINT pt) {
+    RECT r{};
+    GetClientRect(hwnd, &r);
+    const int dpi = GetDpiForWindow(hwnd);
+    const int edge = std::max(6, ui::Dp(dpi, 8));
+    const int radius = g_app ? g_app->data.settings.appearance.radius : 18;
+    const int radiusPx = ui::Dp(dpi, radius);
+    const int corner = std::max(ui::Dp(dpi, 24), ui::Dp(dpi, radius + 8));
+    // With a large radius the visible diagonal corner is away from the
+    // rectangular border. Detect its curved rim as well.
+    if (radiusPx > edge) {
+        const bool nearLeft = pt.x < radiusPx, nearRight = pt.x >= r.right - radiusPx;
+        const bool nearTop = pt.y < radiusPx, nearBottom = pt.y >= r.bottom - radiusPx;
+        if ((nearLeft || nearRight) && (nearTop || nearBottom)) {
+            const int cx = nearLeft ? radiusPx : r.right - radiusPx;
+            const int cy = nearTop ? radiusPx : r.bottom - radiusPx;
+            const double distance = std::hypot(static_cast<double>(pt.x - cx), static_cast<double>(pt.y - cy));
+            if (distance >= radiusPx - edge && distance <= radiusPx + 2)
+                return (nearLeft ? RE_LEFT : RE_RIGHT) | (nearTop ? RE_TOP : RE_BOTTOM);
+        }
+    }
+    const bool left = pt.x < edge, right = pt.x >= r.right - edge;
+    const bool top = pt.y < edge, bottom = pt.y >= r.bottom - edge;
+    unsigned result = 0;
+    if (left || right) {
+        result |= left ? RE_LEFT : RE_RIGHT;
+        if (pt.y < corner) result |= RE_TOP;
+        else if (pt.y >= r.bottom - corner) result |= RE_BOTTOM;
+    }
+    if (top || bottom) {
+        result |= top ? RE_TOP : RE_BOTTOM;
+        if (pt.x < corner) result |= RE_LEFT;
+        else if (pt.x >= r.right - corner) result |= RE_RIGHT;
+    }
+    return result;
+}
+
+void SetResizeCursor(unsigned edges) {
+    const bool horizontal = (edges & (RE_LEFT | RE_RIGHT)) != 0;
+    const bool vertical = (edges & (RE_TOP | RE_BOTTOM)) != 0;
+    LPCWSTR cursor = horizontal && vertical
+        ? (((edges & RE_LEFT) && (edges & RE_TOP)) || ((edges & RE_RIGHT) && (edges & RE_BOTTOM))
+            ? IDC_SIZENWSE : IDC_SIZENESW)
+        : horizontal ? IDC_SIZEWE : IDC_SIZENS;
+    SetCursor(LoadCursorW(nullptr, cursor));
+}
+
+void ApplyWidgetRegion(HWND hwnd, WidgetState& st, int width, int height, int dpi) {
+    const float radius = ui::Dpf(dpi, static_cast<float>(g_app->data.settings.appearance.radius));
+    if (st.regionW != width || st.regionH != height || st.regionRadius != radius) {
+        ui::RoundedRegionSet(hwnd, width, height, radius);
+        st.regionW = width;
+        st.regionH = height;
+        st.regionRadius = radius;
+    }
+}
+
+void ResizeWidget(HWND hwnd, WidgetState& st, POINT screen) {
+    const int dx = screen.x - st.dragStartScreen.x;
+    const int dy = screen.y - st.dragStartScreen.y;
+    RECT r = st.dragStartWindow;
+    const RECT& work = st.resizeWork;
+    const int dpi = st.resizeDpi;
+    // Keep the opposite edge anchored; constrain both axes to supported sizes and the work area.
+    auto extent = [&](int requested, int available, int minDip, int maxDip) {
+        const int high = std::max(1, std::min(available, ui::Dp(dpi, maxDip)));
+        return std::clamp(requested, std::min(high, ui::Dp(dpi, minDip)), high);
+    };
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (st.resizeEdges & RE_LEFT)
+        r.left = r.right - extent(w - dx, r.right - work.left, WidgetAppearance::minWidth, WidgetAppearance::maxWidth);
+    else if (st.resizeEdges & RE_RIGHT)
+        r.right = r.left + extent(w + dx, work.right - r.left, WidgetAppearance::minWidth, WidgetAppearance::maxWidth);
+    if (st.resizeEdges & RE_TOP)
+        r.top = r.bottom - extent(h - dy, r.bottom - work.top, WidgetAppearance::minHeight, WidgetAppearance::maxHeight);
+    else if (st.resizeEdges & RE_BOTTOM)
+        r.bottom = r.top + extent(h + dy, work.bottom - r.top, WidgetAppearance::minHeight, WidgetAppearance::maxHeight);
+    RECT current{};
+    GetWindowRect(hwnd, &current);
+    if (EqualRect(&r, &current)) return;
+    SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    ApplyWidgetRegion(hwnd, st, r.right - r.left, r.bottom - r.top, dpi);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void FinishResize(HWND hwnd, WidgetState& st, bool cancel = false) {
+    if (!st.resizeEdges || !g_app) return;
+    st.resizeEdges = 0;
+    if (GetCapture() == hwnd) ReleaseCapture();
+    const RECT initial = st.dragStartWindow;
+    if (cancel) {
+        SetWindowPos(hwnd, nullptr, initial.left, initial.top, initial.right - initial.left, initial.bottom - initial.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        ApplyWidgetRegion(hwnd, st, initial.right - initial.left, initial.bottom - initial.top, st.resizeDpi);
+        WidgetRefresh(false);
+        return;
+    }
+    RECT r{};
+    GetWindowRect(hwnd, &r);
+    if (EqualRect(&r, &initial)) { WidgetRefresh(false); return; }
+    auto& s = g_app->data.settings;
+    const Settings before = s;
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w != initial.right - initial.left)
+        s.appearance.width = std::clamp(MulDiv(w, 96, st.resizeDpi), WidgetAppearance::minWidth, WidgetAppearance::maxWidth);
+    // A vertical resize is an explicit fixed-height choice; horizontal-only drag keeps automatic height.
+    if (h != initial.bottom - initial.top)
+        s.appearance.height = std::clamp(MulDiv(h, 96, st.resizeDpi), WidgetAppearance::minHeight, WidgetAppearance::maxHeight);
+    s.widgetX = r.left;
+    s.widgetY = r.top;
+    s.widgetPosSet = true;
+    if (!g_app->SaveState()) s = before;
+    WidgetRefresh(false);
+    AppearanceSyncWidgetSize();
+}
+
 SIZE WidgetSizeDip(const WidgetAppearance& a, const RECT& work, int dpi) {
     const int height = a.height ? a.height : WidgetAutoHeight(g_app->ActiveCount());
     return {std::min<LONG>(a.width, (work.right - work.left) * 96 / dpi),
@@ -177,7 +299,7 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
     ui::DrawAppMark(g, lo.mark);
     const float brandX = lo.mark.X + 37 * S;
     ui::DrawTextAt(g, kAppName, brandX, lo.mark.Y - S, lo.appearanceBtn.X - brandX, 30 * S,
-                   (lo.appearanceBtn.Width < 50 * S ? 12.5f : 14.5f) * S, ui::TSBold, ink);
+                   (lo.appearanceBtn.Width < 50 * S ? 12.5f : 14.5f) * S, ui::TSBold, ink, StringAlignmentNear, false, 255, ui::kUiFont);
 
     {
         RectF r = lo.appearanceBtn;
@@ -185,9 +307,9 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         const COLORREF color = hovered ? ui::kAccentDark : soft;
         if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, r, 15 * S);
         if (r.Width > 50 * S) {
-            ui::DrawSlidersIcon(g, r.X + 9 * S, r.Y + 8 * S, S, color);
-            r.X += 20 * S;
-            r.Width -= 20 * S;
+            const auto group = ui::CenterIconLabel(g, r, L"外观", 11.5f * S, ui::TSBold, 14 * S, 14 * S, 5 * S);
+            ui::DrawSlidersIcon(g, group.icon.X, group.icon.Y, S, color);
+            r = group.text;
         }
         ui::DrawText(g, L"外观", r, 11.5f * S, ui::TSBold, color, StringAlignmentCenter);
     }
@@ -210,8 +332,9 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         const bool hovered = hover == WH_NEW;
         const RectF r = lo.newBtn;
         ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, r, 15.0f * S);
-        ui::DrawPlusIcon(g, RectF(r.X + 12.0f * S, r.Y + 8.5f * S, 13.0f * S, 13.0f * S), ui::kSurface, std::max(1.6f, 1.8f * S));
-        ui::DrawTextAt(g, L"新建", r.X + 29.0f * S, r.Y, 44.0f * S, r.Height, 12.5f * S, ui::TSBold, ui::kSurface);
+        const auto group = ui::CenterIconLabel(g, r, L"新建", 12.5f * S, ui::TSBold, 13 * S, 13 * S, 5 * S);
+        ui::DrawPlusIcon(g, group.icon, ui::kSurface, std::max(1.6f, 1.8f * S));
+        ui::DrawText(g, L"新建", group.text, 12.5f * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
     }
 
     // 当前时间与日期
@@ -342,10 +465,9 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
     {
         const bool hovered = hover == WH_MANAGE;
         if (hovered) ui::FillRoundRect(g, ui::kSurfaceAlt, lo.manageBtn, 9.0f * S);
-        ui::DrawTextAt(g, L"管理全部", lo.manageBtn.X + 8.0f * S, lo.manageBtn.Y, 72.0f * S, lo.manageBtn.Height,
-                       12.0f * S, ui::TSBold, hovered ? ui::kAccentDark : soft);
-        ui::DrawArrowRight(g, RectF(lo.manageBtn.X + 76.0f * S, lo.manageBtn.Y + 6.0f * S, 17.0f * S, 15.0f * S),
-                           hovered ? ui::kAccentDark : soft, std::max(1.4f, 1.6f * S));
+        const auto group = ui::CenterIconLabel(g, lo.manageBtn, L"管理全部", 12 * S, ui::TSBold, 17 * S, 15 * S, 7 * S, true);
+        ui::DrawText(g, L"管理全部", group.text, 12 * S, ui::TSBold, hovered ? ui::kAccentDark : soft, StringAlignmentCenter);
+        ui::DrawArrowRight(g, group.icon, hovered ? ui::kAccentDark : soft, std::max(1.4f, 1.6f * S));
     }
     {
         const std::wstring countText = active.size() > static_cast<size_t>(lo.visibleCount)
@@ -428,6 +550,11 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         case WM_MOUSEMOVE: {
             if (!st) return 0;
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (st->resizeEdges) {
+                ClientToScreen(hwnd, &pt);
+                ResizeWidget(hwnd, *st, pt);
+                return 0;
+            }
             if (st->dragging || st->dragPending) {
                 POINT cur{};
                 GetCursorPos(&cur);
@@ -472,6 +599,20 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         case WM_LBUTTONDOWN: {
             if (!st) return 0;
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (g_app && (st->resizeEdges = ResizeHit(hwnd, pt))) {
+                st->pressed = st->hover = WH_NONE;
+                st->dragPending = st->dragging = false;
+                st->dragStartScreen = pt;
+                ClientToScreen(hwnd, &st->dragStartScreen);
+                GetWindowRect(hwnd, &st->dragStartWindow);
+                MONITORINFO mi{};
+                GetMonitorWorkForRect(st->dragStartWindow, mi);
+                st->resizeWork = mi.rcWork;
+                st->resizeDpi = GetDpiForWindow(hwnd);
+                SetCapture(hwnd);
+                SetResizeCursor(st->resizeEdges);
+                return 0;
+            }
             RECT client{};
             GetClientRect(hwnd, &client);
             const WidgetLayout lo = BuildLayout(static_cast<int>(GetDpiForWindow(hwnd)), client.right, client.bottom);
@@ -488,6 +629,13 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         }
         case WM_LBUTTONUP: {
             if (!st) return 0;
+            if (st->resizeEdges) {
+                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ClientToScreen(hwnd, &pt);
+                ResizeWidget(hwnd, *st, pt);
+                FinishResize(hwnd, *st);
+                return 0;
+            }
             if (st->dragging) {
                 const bool wasDragging = true;
                 st->dragging = false;
@@ -514,6 +662,7 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         }
         case WM_CAPTURECHANGED:
             if (st) {
+                if (st->resizeEdges) { FinishResize(hwnd, *st); return 0; }
                 const bool wasDragging = st->dragging;
                 st->pressed = 0;
                 st->dragPending = false;
@@ -522,6 +671,12 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        case WM_CANCELMODE:
+            if (st && st->resizeEdges) { FinishResize(hwnd, *st, true); return 0; }
+            break;
+        case WM_KEYDOWN:
+            if (st && st->resizeEdges && wParam == VK_ESCAPE) { FinishResize(hwnd, *st, true); return 0; }
+            break;
         case WM_RBUTTONUP: {
             if (!g_app) return 0;
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
@@ -531,6 +686,7 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         }
         case WM_SETCURSOR:
             if (LOWORD(lParam) == HTCLIENT && st) {
+                if (st->resizeEdges) { SetResizeCursor(st->resizeEdges); return TRUE; }
                 if (st->dragging) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
                     return TRUE;
@@ -539,6 +695,10 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
                     return TRUE;
                 }
+                POINT pt{};
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                if (const unsigned edges = ResizeHit(hwnd, pt)) { SetResizeCursor(edges); return TRUE; }
                 const bool hand = st->hover != WH_NONE;
                 SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
                 return TRUE;
@@ -549,6 +709,7 @@ LRESULT CALLBACK WidgetWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             if (g_app && g_app->initialized) WidgetRefresh();
             break;
         case WM_DPICHANGED: {
+            if (st && st->resizeEdges) FinishResize(hwnd, *st, true);
             const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
             if (suggested) {
                 SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
@@ -608,7 +769,10 @@ SIZE DrawWidgetPreview(Graphics& g, const RectF& area, const WidgetAppearance& a
     GraphicsPath clip;
     ui::AddRoundRect(clip, bounds, radius);
     g.SetClip(&clip);
-    DrawWidget(g, BuildLayout(96, size.cx, size.cy), a, WH_NONE);
+    {
+        ui::ScopedUiFont preview(a.fontFamily);
+        DrawWidget(g, BuildLayout(96, size.cx, size.cy), a, WH_NONE);
+    }
     g.Restore(saved);
     return size;
 }
@@ -639,7 +803,7 @@ void WidgetRefresh(bool savePosition) {
     if (!g_app || !g_app->widget || !IsWindow(g_app->widget)) return;
     HWND hwnd = g_app->widget;
     WidgetState* st = StateOf(hwnd);
-    if (!st || st->dragging) return;
+    if (!st || st->dragging || st->resizeEdges) return;
     auto& settings = g_app->data.settings;
     const auto& a = settings.appearance;
     const int dpi = std::max(96, static_cast<int>(GetDpiForWindow(hwnd)));
@@ -672,13 +836,7 @@ void WidgetRefresh(bool savePosition) {
     if (old.left != x || old.top != y || old.right - old.left != width || old.bottom - old.top != height) {
         SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    const float radius = ui::Dpf(dpi, static_cast<float>(a.radius));
-    if (st->regionW != width || st->regionH != height || st->regionRadius != radius) {
-        ui::RoundedRegionSet(hwnd, width, height, radius);
-        st->regionW = width;
-        st->regionH = height;
-        st->regionRadius = radius;
-    }
+    ApplyWidgetRegion(hwnd, *st, width, height, dpi);
     if (!settings.widgetPosSet || settings.widgetX != x || settings.widgetY != y) {
         settings.widgetX = x;
         settings.widgetY = y;

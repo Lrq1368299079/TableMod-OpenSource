@@ -274,10 +274,9 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
         {
             const bool hovered = st->hoverKind == MH_NEW;
             ui::FillRoundRect(g, hovered ? RGB(190, 78, 43) : ui::kAccent, lo.newBtn, 20.0f * S);
-            ui::DrawPlusIcon(g, RectF(lo.newBtn.X + 17.0f * S, lo.newBtn.Y + 13.0f * S, 14.0f * S, 14.0f * S),
-                             ui::kSurface, std::max(1.6f, 1.9f * S));
-            ui::DrawTextAt(g, L"新建提醒", lo.newBtn.X + 37.0f * S, lo.newBtn.Y, 82.0f * S, lo.newBtn.Height,
-                           13.0f * S, ui::TSBold, ui::kSurface);
+            const auto group = ui::CenterIconLabel(g, lo.newBtn, L"新建提醒", 13 * S, ui::TSBold, 14 * S, 14 * S, 6 * S);
+            ui::DrawPlusIcon(g, group.icon, ui::kSurface, std::max(1.6f, 1.9f * S));
+            ui::DrawText(g, L"新建提醒", group.text, 13 * S, ui::TSBold, ui::kSurface, StringAlignmentCenter);
         }
 
         // ---------------- Tabs ----------------
@@ -470,8 +469,9 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
             const bool hovered = st->hoverKind == MH_APPEARANCE;
             const COLORREF ink = hovered ? ui::kAccentDark : ui::kInkSoft;
             if (hovered) ui::FillRoundRect(g, ui::kAccentSoft, r, 12.0f * S);
-            ui::DrawSlidersIcon(g, r.X + 10 * S, r.Y + 10 * S, S, ink);
-            ui::DrawTextAt(g, L"外观设置", r.X + 31 * S, r.Y, 64 * S, r.Height, 12 * S, ui::TSRegular, ink);
+            const auto group = ui::CenterIconLabel(g, r, L"外观设置", 12 * S, ui::TSRegular, 14 * S, 14 * S, 6 * S);
+            ui::DrawSlidersIcon(g, group.icon.X, group.icon.Y, S, ink);
+            ui::DrawText(g, L"外观设置", group.text, 12 * S, ui::TSRegular, ink, StringAlignmentCenter);
         }
         if (W > 510 * S) {
             ui::DrawTextAt(g, L"本地保存 · 离线运行", W - pad - 150 * S, lo.footerTop + 14 * S, 150 * S, 26 * S,

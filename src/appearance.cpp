@@ -13,7 +13,7 @@ namespace {
 using namespace Gdiplus;
 using Appearance = WidgetAppearance;
 
-constexpr int kWidth = 728, kHeight = 504;
+constexpr int kWidth = 728, kHeight = 580;
 
 struct Field {
     int id;
@@ -25,10 +25,6 @@ struct Field {
 };
 
 const Field fields[] = {
-    {IDC_WIDGET_WIDTH, &Appearance::width, L"宽度", Appearance::minWidth, Appearance::maxWidth,
-        {28, 60, 146, 40}, {}},
-    {IDC_WIDGET_HEIGHT, &Appearance::height, L"高度", Appearance::minHeight, Appearance::maxHeight,
-        {190, 60, 146, 40}, {}},
     {IDC_WIDGET_RADIUS, &Appearance::radius, L"圆角半径", 0, Appearance::maxRadius,
         {260, 148, 76, 36}, {38, 162, 196, 8}},
     {IDC_BG_RED, &Appearance::red, L"R", 0, 255, {260, 266, 76, 36}, {64, 280, 170, 8}},
@@ -89,15 +85,16 @@ void Layout(HWND hwnd, AppearanceState& st, const RECT* suggested = nullptr) {
     };
     for (const auto& f : fields) {
         const RectF& r = f.box;
-        const bool size = f.id == IDC_WIDGET_WIDTH || f.id == IDC_WIDGET_HEIGHT;
-        const float inset = size ? 42.0f : 6.0f;
-        const float unit = f.id == IDC_WIDGET_RADIUS ? 22.0f : 0.0f;
-        place(f.id, r.X + inset, r.Y + r.Height / 2 - 10, r.Width - inset * 2 - unit, 21);
+        const float inset = 6.0f;
+        const bool radius = f.id == IDC_WIDGET_RADIUS;
+        const float unit = radius ? 22.0f : 0.0f;
+        place(f.id, r.X + inset - (radius ? 2.0f : 0.0f), r.Y + r.Height / 2 - 10, r.Width - inset * 2 - unit, 21);
     }
     place(IDC_AUTO_HEIGHT, 248, 24, 88, 26);
-    place(IDC_RESET_APPEARANCE, 24, 438, 90, 40);
-    place(IDCANCEL, 472, 438, 96, 40);
-    place(IDOK, 580, 438, 120, 40);
+    place(IDC_UI_FONT, 124, 414, 212, 38);
+    place(IDC_RESET_APPEARANCE, 24, 514, 90, 40);
+    place(IDCANCEL, 472, 514, 96, 40);
+    place(IDOK, 580, 514, 120, 40);
     if (st.font) DeleteObject(st.font);
     st.font = font;
     InvalidateRect(hwnd, nullptr, FALSE);
@@ -106,13 +103,11 @@ void Layout(HWND hwnd, AppearanceState& st, const RECT* suggested = nullptr) {
 void ReadFields(HWND hwnd, AppearanceState& st) {
     if (st.filling) return;
     const bool automatic = IsDlgButtonChecked(hwnd, IDC_AUTO_HEIGHT) == BST_CHECKED;
+    if (automatic) st.draft.height = 0;
+    else if (!st.draft.height) st.draft.height = WidgetAutoHeight(g_app->ActiveCount());
     st.invalid = 0;
     st.error.clear();
     for (const auto& f : fields) {
-        if (automatic && f.id == IDC_WIDGET_HEIGHT) {
-            st.draft.height = 0;
-            continue;
-        }
         wchar_t text[12]{};
         GetDlgItemTextW(hwnd, f.id, text, ARRAYSIZE(text));
         int value = 0;
@@ -132,16 +127,46 @@ void ReadFields(HWND hwnd, AppearanceState& st) {
                        L" 到 " + std::to_wstring(f.high) + L" 之间的整数";
         }
     }
-    ShowWindow(GetDlgItem(hwnd, IDC_WIDGET_HEIGHT), automatic ? SW_HIDE : SW_SHOWNA);
     InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void UpdateFontLabel(HWND hwnd, const AppearanceState& st) {
+    std::wstring label = st.draft.fontFamily;
+    for (const auto& f : ui::AvailableFonts()) if (f.family == st.draft.fontFamily) { label = f.label; break; }
+    SetDlgItemTextW(hwnd, IDC_UI_FONT, label.c_str());
+    InvalidateRect(GetDlgItem(hwnd, IDC_UI_FONT), nullptr, TRUE);
+}
+
+void ChooseDraftFont(HWND hwnd, AppearanceState& st, size_t index) {
+    const auto& fonts = ui::AvailableFonts();
+    if (index >= fonts.size()) return;
+    st.draft.fontFamily = fonts[index].family;
+    UpdateFontLabel(hwnd, st);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void OpenFontMenu(HWND hwnd, AppearanceState& st) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    const auto& fonts = ui::AvailableFonts();
+    for (size_t i = 0; i < fonts.size(); ++i) {
+        AppendMenuW(menu, MF_STRING | (st.draft.fontFamily == fonts[i].family ? MF_CHECKED : 0),
+                    static_cast<UINT_PTR>(CMD_UI_FONT_FIRST + i), fonts[i].label.c_str());
+    }
+    RECT box{};
+    GetWindowRect(GetDlgItem(hwnd, IDC_UI_FONT), &box);
+    const int command = ui::ShowPopupMenu(hwnd, menu, {box.left, box.bottom});
+    if (command >= CMD_UI_FONT_FIRST) ChooseDraftFont(hwnd, st, static_cast<size_t>(command - CMD_UI_FONT_FIRST));
 }
 
 void FillFields(HWND hwnd, AppearanceState& st, const Appearance& a) {
     st.filling = true;
+    st.draft = a;
+    st.draft.fontFamily = ui::ResolveFont(a.fontFamily);
+    UpdateFontLabel(hwnd, st);
     CheckDlgButton(hwnd, IDC_AUTO_HEIGHT, a.height ? BST_UNCHECKED : BST_CHECKED);
     for (const auto& f : fields) {
-        const int value = f.id == IDC_WIDGET_HEIGHT ? CurrentHeight(a) : a.*(f.member);
-        SetDlgItemInt(hwnd, f.id, value, FALSE);
+        SetDlgItemInt(hwnd, f.id, a.*(f.member), FALSE);
     }
     st.filling = false;
     ReadFields(hwnd, st);
@@ -177,6 +202,8 @@ void Paint(HWND hwnd, HDC dc, const AppearanceState& st) {
         g.ScaleTransform(st.scale, st.scale);
         const auto& a = st.draft;
         ui::DrawTextAt(g, L"窗口大小", 28, 22, 180, 28, 16, ui::TSBold, ui::kInk);
+        ui::DrawTextAt(g, L"拖动桌面挂件边缘或角落调整大小。", 28, 57, 308, 23, 13, ui::TSRegular, ui::kInkSoft);
+        ui::DrawTextAt(g, L"上下拉伸后自动切换为固定高度。", 28, 80, 308, 23, 12, ui::TSRegular, ui::kMuted);
         ui::DrawTextAt(g, L"圆角半径", 28, 116, 140, 28, 16, ui::TSBold, ui::kInk);
         ui::DrawTextAt(g, L"0 – " + std::to_wstring(a.maxRadius) + L" px", 200, 116, 136, 28,
                        12, ui::TSRegular, ui::kMuted, StringAlignmentFar);
@@ -191,33 +218,26 @@ void Paint(HWND hwnd, HDC dc, const AppearanceState& st) {
         for (const auto& f : fields) {
             const RectF& r = f.box;
             const bool focus = GetFocus() == GetDlgItem(hwnd, f.id);
-            const bool automatic = f.id == IDC_WIDGET_HEIGHT && !a.height &&
-                                   IsDlgButtonChecked(hwnd, IDC_AUTO_HEIGHT) == BST_CHECKED;
             const COLORREF border = f.id == st.invalid ? ui::kDanger : focus ? ui::kAccent : ui::kBorder;
-            ui::FillRoundRect(g, automatic ? ui::kSurfaceAlt : ui::kField, r, 10);
+            ui::FillRoundRect(g, ui::kField, r, 10);
             ui::StrokeRoundRect(g, border, r, 10, focus ? 1.5f : 1);
-            if (f.id == IDC_WIDGET_WIDTH || f.id == IDC_WIDGET_HEIGHT) {
-                ui::DrawTextAt(g, f.name, r.X + 12, r.Y, 36, r.Height, 12, ui::TSRegular, ui::kMuted);
-                if (automatic) {
-                    ui::DrawText(g, std::to_wstring(CurrentHeight(a)), r, 14,
-                                 ui::TSRegular, ui::kMuted, StringAlignmentCenter);
-                }
-            }
-            if (f.id <= IDC_WIDGET_RADIUS) {
-                ui::DrawTextAt(g, L"px", r.GetRight() - 27, r.Y, 25, r.Height, 12, ui::TSRegular, ui::kMuted);
+            if (f.id == IDC_WIDGET_RADIUS) {
+                ui::DrawTextAt(g, L"px", r.GetRight() - 29, r.Y, 25, r.Height, 12, ui::TSRegular, ui::kMuted);
             }
             if (f.slider.Width > 0) DrawSlider(g, f, a, st.dragging == &f);
         }
 
-        const RectF panel(364, 24, 336, 374);
+        ui::DrawLine(g, 28, 406, 336, 406, ui::kBorder);
+        ui::DrawTextAt(g, L"应用字体", 28, 414, 92, 38, 16, ui::TSBold, ui::kInk);
+        const RectF panel(364, 24, 336, 450);
         LinearGradientBrush background(panel, ui::C(RGB(234, 231, 223)), ui::C(RGB(221, 218, 211)), 75.0f);
         ui::FillRoundRect(g, background, panel, 18);
-        const SIZE size = DrawWidgetPreview(g, RectF(382, 72, 300, 304), a);
+        const SIZE size = DrawWidgetPreview(g, RectF(382, 72, 300, 380), a);
         const bool limited = size.cx != a.width || size.cy != CurrentHeight(a);
         ui::DrawTextAt(g, limited ? L"预览 · 已适配屏幕" : L"挂件预览", 382, 37, 152, 24, 13, ui::TSBold, ui::kInkSoft);
         const std::wstring dimensions = std::to_wstring(size.cx) + L" × " + std::to_wstring(size.cy) + L" px";
         ui::DrawTextAt(g, dimensions, 504, 37, 178, 24, 12, ui::TSRegular, ui::kInkSoft, StringAlignmentFar);
-        ui::DrawTextAt(g, st.error, 28, 402, 650, 30, 12, ui::TSBold, ui::kDanger);
+        ui::DrawTextAt(g, st.error, 28, 472, 650, 30, 12, ui::TSBold, ui::kDanger);
     });
 }
 
@@ -229,6 +249,17 @@ void DrawButton(const DRAWITEMSTRUCT& item, float scale) {
         const bool focused = (item.itemState & ODS_FOCUS) != 0;
         RectF r = ui::RectFOf(item.rcItem);
         r.Inflate(-scale, -scale);
+        if (item.CtlID == IDC_UI_FONT) {
+            ui::FillRoundRect(g, pressed ? ui::kSurfaceHover : ui::kField, r, 10 * scale);
+            ui::StrokeRoundRect(g, focused ? ui::kAccent : ui::kBorder, r, 10 * scale, focused ? 1.5f * scale : scale);
+            wchar_t label[96]{};
+            GetWindowTextW(item.hwndItem, label, ARRAYSIZE(label));
+            ui::DrawTextAt(g, label, r.X + 31 * scale, r.Y, r.Width - 62 * scale, r.Height,
+                           13.5f * scale, ui::TSRegular, ui::kInk, StringAlignmentCenter);
+            ui::DrawChevronDown(g, {r.GetRight() - 27 * scale, r.Y + (r.Height - 16 * scale) / 2, 16 * scale, 16 * scale},
+                                ui::kAccentDark, 1.6f * scale);
+            return;
+        }
         if (primary || pressed) {
             ui::FillRoundRect(g, primary ? (pressed ? ui::kAccentDark : ui::kAccent) : ui::kSurfaceAlt, r, r.Height / 2);
         }
@@ -281,6 +312,9 @@ void Save(HWND hwnd, AppearanceState& st) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
+    EditorRefreshFont();
+    ManagerRefresh();
+    PopupRefreshFont();
     DestroyWindow(hwnd);
 }
 
@@ -324,7 +358,14 @@ INT_PTR CALLBACK AppearanceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return reinterpret_cast<INT_PTR>(st->background);
         case WM_COMMAND: {
             const int id = LOWORD(wp);
+            if (id >= CMD_UI_FONT_FIRST && static_cast<size_t>(id - CMD_UI_FONT_FIRST) < ui::AvailableFonts().size()) {
+                ChooseDraftFont(hwnd, *st, static_cast<size_t>(id - CMD_UI_FONT_FIRST));
+                return TRUE;
+            }
             switch (id) {
+                case IDC_UI_FONT:
+                    OpenFontMenu(hwnd, *st);
+                    return TRUE;
                 case IDOK:
                     Save(hwnd, *st);
                     return TRUE;
@@ -364,8 +405,6 @@ INT_PTR CALLBACK AppearanceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             for (const auto& f : fields) {
                 if (f.box.Contains(x, y)) {
-                    if (f.id == IDC_WIDGET_HEIGHT && IsDlgButtonChecked(hwnd, IDC_AUTO_HEIGHT) == BST_CHECKED)
-                        SendDlgItemMessageW(hwnd, IDC_AUTO_HEIGHT, BM_CLICK, 0, 0);
                     SetFocus(GetDlgItem(hwnd, f.id));
                     SendDlgItemMessageW(hwnd, f.id, EM_SETSEL, 0, -1);
                     return TRUE;
@@ -400,6 +439,18 @@ INT_PTR CALLBACK AppearanceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 } // namespace
+
+void AppearanceSyncWidgetSize() {
+    if (!g_app || !g_app->appearance) return;
+    HWND hwnd = g_app->appearance;
+    auto* st = reinterpret_cast<AppearanceState*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+    if (!st) return;
+    const auto& a = g_app->data.settings.appearance;
+    st->draft.width = a.width;
+    st->draft.height = a.height;
+    CheckDlgButton(hwnd, IDC_AUTO_HEIGHT, a.height ? BST_UNCHECKED : BST_CHECKED);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
 
 void AppearanceShow() {
     HWND hwnd = g_app->appearance;

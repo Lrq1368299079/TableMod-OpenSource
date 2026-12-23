@@ -131,7 +131,7 @@ void PaintPopup(HWND hwnd, HDC dc) {
         const RectF mark(dp(20.0f), dp(16.0f), dp(24.0f), dp(24.0f));
         ui::DrawAppMark(g, mark);
         ui::DrawTextAt(g, kAppName, dp(51.0f), dp(15.0f), dp(180.0f), dp(26.0f),
-                       dp(13.0f), ui::TSBold, ui::kAccentDark);
+                       dp(13.0f), ui::TSBold, ui::kAccentDark, StringAlignmentNear, false, 255, ui::kUiFont);
 
         if (st->hover == PH_CLOSE) {
             ui::FillRoundRect(g, ui::kSurfaceAlt, lo.close, dp(15.0f));
@@ -392,4 +392,10 @@ void PopupDestroy() {
     if (g_app && g_app->popup && IsWindow(g_app->popup)) {
         DestroyWindow(g_app->popup);
     }
+}
+
+void PopupRefreshFont() {
+    if (!g_app || !g_app->popup || !IsWindowVisible(g_app->popup)) return;
+    const Reminder* r = g_app->activePopupValid ? g_app->Find(g_app->activePopup.id) : nullptr;
+    if (r) PopupShowFor(*r, g_app->activePopup.due);
 }

@@ -518,6 +518,7 @@ std::string SerializeData(const AppData& data) {
     out += "    \"widgetBgR\": "; AppendInt(out, a.red); out += ",\n";
     out += "    \"widgetBgG\": "; AppendInt(out, a.green); out += ",\n";
     out += "    \"widgetBgB\": "; AppendInt(out, a.blue); out += ",\n";
+    out += "    \"fontFamily\": "; AppendEscapedJson(out, a.fontFamily); out += ",\n";
     out += "    \"soundEnabled\": "; out += data.settings.soundEnabled ? "true" : "false"; out += ",\n";
     out += "    \"autoStart\": "; out += data.settings.autoStart ? "true" : "false"; out += "\n";
     out += "  },\n";
@@ -567,6 +568,10 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
         readSetting("widgetBgR", a.red, 0, 255);
         readSetting("widgetBgG", a.green, 0, 255);
         readSetting("widgetBgB", a.blue, 0, 255);
+        const std::wstring family = model::Trim(GetWideString(settings, "fontFamily", a.fontFamily));
+        // LOGFONT face names are at most 31 UTF-16 units; do not preserve control characters.
+        if (!family.empty() && family.size() < 32 && family.find_first_of(L"\r\n\t") == std::wstring::npos &&
+            std::none_of(family.begin(), family.end(), [](wchar_t c) { return c < 32; })) a.fontFamily = family;
         s.soundEnabled = GetBool(settings, "soundEnabled", true);
         s.autoStart = GetBool(settings, "autoStart", false);
         data.settings = s;
