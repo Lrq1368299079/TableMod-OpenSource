@@ -393,7 +393,7 @@ void NormalizeLoadedData(AppData& data) {
         r.title = model::Trim(r.title);
         r.note = model::Trim(r.note);
         if (r.title.empty()) r.title = L"未命名提醒";
-        if (r.due <= 0) r.due = now + 3600;
+        if (!r.undated && r.due <= 0) r.due = now + 3600;
         if (r.leadMinutes < 0) r.leadMinutes = 15;
         if (r.leadMinutes > 525600) r.leadMinutes = 525600;
         if (r.id.empty() || seen.count(r.id)) r.id = model::NewId();
@@ -569,7 +569,7 @@ void App::Exit() {
     // 还没被用户处理的弹窗（包括排队中的）在下次启动时重新提醒。
     auto restoreUnhandled = [this](const PopupTicket& t) {
         Reminder* r = Find(t.id);
-        if (!r || r->completed || r->due != t.due) return;
+        if (!r || r->completed || r->undated || r->due != t.due) return;
         const bool snoozePending = (r->snoozeUntil > 0 && r->snoozeForDue == r->due);
         if (!snoozePending) r->lastNotifiedDue = 0;
     };
@@ -636,7 +636,7 @@ int App::ActiveCount() const {
 bool App::HasOverdue() const {
     const int64_t now = Now();
     for (const auto& r : data.reminders) {
-        if (!r.completed && r.due <= now) return true;
+        if (!r.completed && !r.undated && r.due <= now) return true;
     }
     return false;
 }
@@ -647,6 +647,7 @@ std::vector<const Reminder*> App::ActiveSorted() const {
         if (!r.completed) items.push_back(&r);
     }
     std::sort(items.begin(), items.end(), [](const Reminder* a, const Reminder* b) {
+        if (a->undated != b->undated) return !a->undated;
         if (a->due != b->due) return a->due < b->due;
         return a->createdAt < b->createdAt;
     });
@@ -687,7 +688,7 @@ void App::CancelPending(const std::wstring& id) {
 void App::ReconcilePopups() {
     if (activePopupValid) {
         Reminder* r = Find(activePopup.id);
-        if (!r || r->completed || r->due != activePopup.due || r->lastNotifiedDue != r->due) {
+        if (!r || r->completed || r->undated || r->due != activePopup.due || r->lastNotifiedDue != r->due) {
             activePopupValid = false;
             PopupHide();
         } else {
@@ -699,7 +700,7 @@ void App::ReconcilePopups() {
         PopupTicket ticket = popupQueue.front();
         popupQueue.pop_front();
         Reminder* r = Find(ticket.id);
-        if (!r || r->completed || r->due != ticket.due) continue;
+        if (!r || r->completed || r->undated || r->due != ticket.due) continue;
         if (r->lastNotifiedDue != r->due) continue;
         activePopup = ticket;
         activePopupValid = true;
@@ -728,7 +729,7 @@ void App::Tick() {
 
     // 1) 推进过期的重复提醒，或跳过错失过久的旧周期。
     for (auto& r : data.reminders) {
-        if (r.completed || r.repeat == Repeat::None) continue;
+        if (r.completed || !model::IsRepeating(r)) continue;
         if (r.due > now) continue;
         const bool pending = IsPending(r.id, r.due);
         if (pending) continue;
@@ -749,7 +750,7 @@ void App::Tick() {
 
     // 2) 找出需要弹出提醒的周期：稍后提醒到点，或到达“目标时间 - 提前量”。
     for (auto& r : data.reminders) {
-        if (r.completed) continue;
+        if (r.completed || r.undated) continue;
         if (IsPending(r.id, r.due)) continue;
 
         const bool snoozeActive = (r.snoozeUntil > 0 && r.snoozeForDue == r.due);
@@ -805,7 +806,7 @@ void App::ScheduleTimer() {
     };
 
     for (const auto& r : data.reminders) {
-        if (r.completed) continue;
+        if (r.completed || r.undated) continue;
         if (IsPending(r.id, r.due)) continue;
         const bool snoozeActive = (r.snoozeUntil > 0 && r.snoozeForDue == r.due);
         if (snoozeActive) {
@@ -835,7 +836,7 @@ void App::CompleteReminder(const std::wstring& id) {
     if (!r || r->completed) return;
     CancelPending(id);
     const int64_t now = Now();
-    if (r->repeat != Repeat::None) {
+    if (model::IsRepeating(*r)) {
         const int64_t next = model::NextAfterHandling(*r, now);
         if (next > 0) {
             r->due = next;
@@ -896,7 +897,9 @@ bool App::UpsertReminder(const std::wstring& editId, const Reminder& draft) {
     if (candidate.leadMinutes < 0) candidate.leadMinutes = 0;
     if (candidate.leadMinutes > 525600) candidate.leadMinutes = 525600;
 
-    if (candidate.repeat != Repeat::None) {
+    if (candidate.undated) {
+        model::ClearSchedule(candidate);
+    } else if (candidate.repeat != Repeat::None) {
         if (!model::NormalizeFutureDue(candidate, now)) return false;
     } else {
         if (candidate.due <= now) return false;
@@ -921,6 +924,7 @@ bool App::UpsertReminder(const std::wstring& editId, const Reminder& draft) {
     CancelPending(editId);
     existing->title = candidate.title;
     existing->note = candidate.note;
+    existing->undated = candidate.undated;
     existing->due = candidate.due;
     existing->repeat = candidate.repeat;
     existing->leadMinutes = candidate.leadMinutes;
@@ -945,7 +949,7 @@ void App::PopupDismiss() {
 void App::PopupSnooze(int minutes) {
     if (!activePopupValid) return;
     Reminder* r = Find(activePopup.id);
-    if (!r || r->completed || r->due != activePopup.due) {
+    if (!r || r->completed || r->undated || r->due != activePopup.due) {
         activePopupValid = false;
         PopupHide();
         Tick();
@@ -1229,9 +1233,12 @@ void App::UpdateTrayTip() {
     const int64_t now = Now();
     const auto active = ActiveSorted();
     int overdue = 0;
+    int undated = 0;
     const Reminder* next = nullptr;
     for (const Reminder* r : active) {
-        if (r->due <= now) {
+        if (r->undated) {
+            ++undated;
+        } else if (r->due <= now) {
             ++overdue;
         } else if (!next) {
             next = r;
@@ -1243,6 +1250,8 @@ void App::UpdateTrayTip() {
         tip = std::wstring(kAppName) + L" · " + std::to_wstring(overdue) + L" 条已到时间";
     } else if (next) {
         tip = std::wstring(kAppName) + L" · " + model::FormatDateText(next->due, now) + L"  " + next->title;
+    } else if (undated > 0) {
+        tip = std::wstring(kAppName) + L" · " + std::to_wstring(undated) + L" 条待办";
     } else {
         tip = std::wstring(kAppName) + L" · 暂无待提醒事项";
     }

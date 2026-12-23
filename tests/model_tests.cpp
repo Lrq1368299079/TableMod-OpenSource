@@ -203,11 +203,36 @@ static void TestStorage() {
         const Reminder& rr = restored.reminders[0];
         CHECK_EQ_STR(rr.title, r.title);
         CHECK_EQ_STR(rr.note, r.note);
+        CHECK(!rr.undated);
         CHECK_EQ_LL(rr.due, r.due);
         CHECK(rr.repeat == Repeat::Weekdays);
         CHECK_EQ_LL(rr.leadMinutes, 30);
         CHECK(rr.completed);
         CHECK_EQ_LL(rr.completedAt, r.completedAt);
+    }
+
+    AppData undated;
+    Reminder task = r;
+    task.id = L"todo";
+    task.undated = true;
+    task.snoozeUntil = r.due + 600;
+    task.snoozeForDue = r.due;
+    undated.reminders.push_back(task);
+    CHECK(!model::IsRepeating(task));
+    CHECK_EQ_LL(model::NextOccurrenceAfter(task, r.due - 60), 0);
+    CHECK(!model::NormalizeFutureDue(task, r.due - 60));
+    const auto undatedJson = SerializeData(undated);
+    CHECK(undatedJson.find("\"undated\": true") != std::string::npos);
+    CHECK(DeserializeData(undatedJson, restored, error));
+    CHECK_EQ_LL(restored.reminders.size(), 1);
+    if (!restored.reminders.empty()) {
+        const Reminder& todo = restored.reminders.front();
+        CHECK(todo.undated && todo.completed);
+        CHECK_EQ_STR(todo.title, task.title);
+        CHECK_EQ_STR(todo.note, task.note);
+        CHECK_EQ_LL(todo.completedAt, task.completedAt);
+        CHECK(todo.due == 0 && todo.leadMinutes == 0 && todo.repeat == Repeat::None);
+        CHECK(todo.lastNotifiedDue == 0 && todo.snoozeUntil == 0 && todo.snoozeForDue == 0);
     }
 
     AppData unicode;

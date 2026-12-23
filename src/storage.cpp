@@ -421,6 +421,7 @@ void SerializeReminder(std::string& out, const Reminder& r) {
     out += "      \"id\": "; AppendEscapedJson(out, r.id); out += ",\n";
     out += "      \"title\": "; AppendEscapedJson(out, r.title); out += ",\n";
     out += "      \"note\": "; AppendEscapedJson(out, r.note); out += ",\n";
+    if (r.undated) out += "      \"undated\": true,\n";
     out += "      \"due\": "; AppendInt(out, r.due); out += ",\n";
     out += "      \"repeat\": "; AppendEscapedJson(out, RepeatKey(r.repeat)); out += ",\n";
     out += "      \"leadMinutes\": "; AppendInt(out, r.leadMinutes); out += ",\n";
@@ -592,6 +593,7 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
             r.id = GetWideString(&item, "id");
             r.title = GetWideString(&item, "title");
             r.note = GetWideString(&item, "note");
+            r.undated = GetBool(&item, "undated", false);
             r.due = GetInt(&item, "due", 0);
             r.repeat = RepeatFromKey(GetWideString(&item, "repeat", L"none"));
             int64_t lead = GetInt(&item, "leadMinutes", 15);
@@ -605,6 +607,7 @@ bool DeserializeData(const std::string& text, AppData& out, std::wstring& detail
             r.lastNotifiedDue = GetInt(&item, "lastNotifiedDue", 0);
             r.snoozeUntil = GetInt(&item, "snoozeUntil", 0);
             r.snoozeForDue = GetInt(&item, "snoozeForDue", 0);
+            if (r.undated) model::ClearSchedule(r);
             data.reminders.push_back(std::move(r));
         }
     }

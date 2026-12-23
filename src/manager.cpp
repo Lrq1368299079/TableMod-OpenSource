@@ -39,7 +39,7 @@ struct ManagerHit {
 };
 
 struct ManagerState {
-    int filter = 0; // 0 = 待提醒, 1 = 已完成
+    int filter = 0; // 0 = 待处理, 1 = 已完成
     float scroll = 0.0f;
     int hoverKind = MH_NONE;
     int hoverIndex = -1;
@@ -215,16 +215,24 @@ float DrawMetaPill(Graphics& g, const std::wstring& text, float x, float y, floa
     return w;
 }
 
-void DrawToggle(Graphics& g, float x, float y, float S, bool on, bool hovered) {
-    const RectF sw(x, y, 32.0f * S, 18.0f * S);
+void DrawFooterToggle(Graphics& g, const RectF& control, const wchar_t* label, float S, bool on, bool hovered) {
+    const RectF sw(control.X + 6.0f * S, control.Y + (control.Height - 18.0f * S) / 2,
+                   32.0f * S, 18.0f * S);
     if (hovered) {
-        ui::FillRoundRect(g, ui::kSurfaceAlt, RectF(x - 6.0f * S, y - 6.0f * S, 90.0f * S, 30.0f * S), 10.0f * S);
+        ui::FillRoundRect(g, ui::kSurfaceAlt, control, 10.0f * S);
     }
     ui::FillRoundRect(g, on ? ui::kAccent : RGB(205, 195, 181), sw, 9.0f * S);
     const float knobSize = 14.0f * S;
     const float knobX = on ? sw.X + sw.Width - knobSize - 2.0f * S : sw.X + 2.0f * S;
     Gdiplus::SolidBrush knob(ui::C(ui::kSurface));
     g.FillEllipse(&knob, knobX, sw.Y + 2.0f * S, knobSize, knobSize);
+
+    const float textPx = 12.0f * S;
+    const float textX = sw.GetRight() + 8.0f * S;
+    const float textW = std::min(ui::MeasureText(g, label, textPx, ui::TSRegular).Width,
+                                 control.GetRight() - textX);
+    ui::DrawText(g, label, RectF(textX, control.Y, textW, control.Height), textPx,
+                 ui::TSRegular, ui::kInkSoft, StringAlignmentCenter);
 }
 
 void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
@@ -250,16 +258,22 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
             if (active.empty()) {
                 subtitle = L"还没有待提醒事项，点右上角新建一条吧。";
             } else {
-                int overdue = 0;
+                size_t overdue = 0;
+                size_t undated = 0;
                 for (const Reminder* r : active) {
-                    if (r->due <= now) ++overdue;
+                    if (r->undated) ++undated;
+                    else if (r->due <= now) ++overdue;
+                }
+                const size_t scheduled = active.size() - undated;
+                if (scheduled > 0) subtitle = std::to_wstring(scheduled) + L" 条待提醒";
+                if (undated > 0) {
+                    if (!subtitle.empty()) subtitle += L" · ";
+                    subtitle += std::to_wstring(undated) + L" 条待办";
                 }
                 if (overdue > 0) {
-                    subtitle = std::to_wstring(active.size()) + L" 条待提醒 · 其中 " +
-                               std::to_wstring(overdue) + L" 条已到时间";
-                } else {
-                    subtitle = std::to_wstring(active.size()) + L" 条待提醒 · 下一个：" +
-                               model::FormatDateText(active.front()->due, now);
+                    subtitle += L" · 其中 " + std::to_wstring(overdue) + L" 条已到时间";
+                } else if (scheduled > 0) {
+                    subtitle += L" · 下一个：" + model::FormatDateText(active.front()->due, now);
                 }
             }
         } else {
@@ -290,7 +304,7 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
             ui::DrawText(g, label, r, 13.0f * S, activeTab ? ui::TSBold : ui::TSRegular,
                          activeTab ? ui::kSurface : (hovered ? ui::kInk : ui::kMuted), StringAlignmentCenter);
         };
-        drawTab(lo.tabActive, L"待提醒  " + std::to_wstring(active.size()), st->filter == 0, MH_TAB_ACTIVE);
+        drawTab(lo.tabActive, L"待处理  " + std::to_wstring(active.size()), st->filter == 0, MH_TAB_ACTIVE);
         drawTab(lo.tabDone, L"已完成  " + std::to_wstring(completed.size()), st->filter == 1, MH_TAB_DONE);
 
         // ---------------- List ----------------
@@ -337,9 +351,7 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                                        circleHover || primaryHover || deleteHover;
 
                 ui::FillRoundRect(g, bodyHover ? ui::kSurfaceHover : ui::kSurface, card, 16.0f * S);
-                ui::StrokeRoundRect(g, bodyHover ? ui::kBorderStrong : ui::kBorder,
-                                    RectF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1.0f, card.Height - 1.0f),
-                                    16.0f * S, 1.0f);
+                ui::StrokeInsetRoundRect(g, bodyHover ? ui::kBorderStrong : ui::kBorder, card, 16.0f * S);
 
                 RectF circle, primary, del;
                 RowControls(card, lo.dpi, circle, primary, del);
@@ -380,14 +392,14 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
 
                 // 日期与标签
                 const float metaY = card.Y + 34.0f * S;
-                const std::wstring dateStr = model::FormatFullDateTime(r->due);
+                const std::wstring dateStr = r->undated ? L"未定日期" : model::FormatFullDateTime(r->due);
                 const float dateW = ui::MeasureText(g, dateStr, 12.5f * S, ui::TSBold).Width;
                 const float dateDrawW = std::min(textW, dateW + 2.0f * S);
                 ui::DrawText(g, dateStr, RectF(textX, metaY, dateDrawW, 23.0f * S),
-                             12.5f * S, ui::TSBold, isDone ? ui::kMuted : ui::kAccentDark);
+                             12.5f * S, ui::TSBold, isDone || r->undated ? ui::kMuted : ui::kAccentDark);
 
                 float px = textX + dateDrawW + 6.0f * S;
-                if (dateW + 6.0f * S < textW) {
+                if (!r->undated && dateW + 6.0f * S < textW) {
                     if (r->repeat != Repeat::None) {
                         const float w = DrawMetaPill(g, model::RepeatLabel(r->repeat), px, metaY + 1.0f * S,
                                                      10.5f * S, S, isDone ? ui::kMuted : ui::kTeal,
@@ -413,6 +425,10 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                     chipText = L"已完成";
                     chipBg = ui::kTealSoft;
                     chipFg = ui::kTeal;
+                } else if (r->undated) {
+                    chipText = L"待办";
+                    chipBg = ui::kSurfaceAlt;
+                    chipFg = ui::kInkSoft;
                 } else {
                     chipText = model::HumanCountdown(r->due, now);
                     if (r->due <= now) {
@@ -431,7 +447,9 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
                     if (hovered) {
                         ui::FillRoundRect(g, danger ? ui::kDangerSoft : ui::kSurfaceAlt, r, 9.0f * S);
                     }
-                    ui::DrawText(g, label, r, 11.5f * S, ui::TSBold,
+                    RectF textRect = r;
+                    textRect.X += S;
+                    ui::DrawText(g, label, textRect, 12.0f * S, ui::TSBold,
                                  danger ? (hovered ? ui::kDanger : ui::kMuted) : (hovered ? ui::kAccentDark : ui::kInkSoft),
                                  StringAlignmentCenter);
                 };
@@ -450,20 +468,8 @@ void PaintManager(HWND hwnd, HDC targetDc, ManagerState* st) {
 
         // ---------------- Footer ----------------
         ui::FillRect(g, ui::kBorder, lo.footerLine, 210);
-        {
-            float fx = lo.footerAuto.X + 6.0f * S;
-            float fy = lo.footerAuto.Y + 8.0f * S;
-            DrawToggle(g, fx, fy, S, g_app->IsAutoStartEnabled(), st->hoverKind == MH_TOGGLE_AUTO);
-            ui::DrawTextAt(g, L"开机自启", fx + 40.0f * S, fy - 4.0f * S, 64.0f * S, 26.0f * S,
-                           12.0f * S, ui::TSRegular, ui::kInkSoft);
-        }
-        {
-            float fx = lo.footerSound.X + 6.0f * S;
-            float fy = lo.footerSound.Y + 8.0f * S;
-            DrawToggle(g, fx, fy, S, g_app->data.settings.soundEnabled, st->hoverKind == MH_TOGGLE_SOUND);
-            ui::DrawTextAt(g, L"提示音", fx + 40.0f * S, fy - 4.0f * S, 56.0f * S, 26.0f * S,
-                           12.0f * S, ui::TSRegular, ui::kInkSoft);
-        }
+        DrawFooterToggle(g, lo.footerAuto, L"开机自启", S, g_app->IsAutoStartEnabled(), st->hoverKind == MH_TOGGLE_AUTO);
+        DrawFooterToggle(g, lo.footerSound, L"提示音", S, g_app->data.settings.soundEnabled, st->hoverKind == MH_TOGGLE_SOUND);
         {
             const RectF& r = lo.footerAppearance;
             const bool hovered = st->hoverKind == MH_APPEARANCE;

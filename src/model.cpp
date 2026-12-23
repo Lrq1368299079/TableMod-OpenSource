@@ -145,7 +145,16 @@ std::wstring RepeatLabel(Repeat repeat) {
 }
 
 bool IsRepeating(const Reminder& reminder) {
-    return reminder.repeat != Repeat::None;
+    return !reminder.undated && reminder.repeat != Repeat::None;
+}
+
+void ClearSchedule(Reminder& reminder) {
+    reminder.due = 0;
+    reminder.repeat = Repeat::None;
+    reminder.leadMinutes = 0;
+    reminder.lastNotifiedDue = 0;
+    reminder.snoozeUntil = 0;
+    reminder.snoozeForDue = 0;
 }
 
 const std::vector<int>& LeadOptions() {
@@ -174,6 +183,7 @@ std::wstring LeadOptionLabel(int minutes) {
 }
 
 int64_t NextOccurrenceAfter(const Reminder& r, int64_t t) {
+    if (r.undated) return 0;
     if (r.repeat == Repeat::None) {
         return r.due > t ? r.due : 0;
     }
@@ -219,11 +229,12 @@ int64_t NextOccurrenceAfter(const Reminder& r, int64_t t) {
 }
 
 int64_t NextOccurrenceAfterDue(const Reminder& r) {
-    if (r.repeat == Repeat::None) return 0;
+    if (!IsRepeating(r)) return 0;
     return NextOccurrenceAfter(r, r.due);
 }
 
 bool NormalizeFutureDue(Reminder& r, int64_t now) {
+    if (r.undated) return false;
     if (r.due > now) {
         r.lastNotifiedDue = 0;
         r.snoozeUntil = 0;
@@ -241,7 +252,7 @@ bool NormalizeFutureDue(Reminder& r, int64_t now) {
 }
 
 int64_t NextAfterHandling(const Reminder& r, int64_t now) {
-    if (r.repeat == Repeat::None) return 0;
+    if (!IsRepeating(r)) return 0;
     const int64_t threshold = std::max(r.due, now);
     return NextOccurrenceAfter(r, threshold);
 }

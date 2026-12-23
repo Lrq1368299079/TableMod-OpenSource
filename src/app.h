@@ -20,7 +20,7 @@ constexpr wchar_t kEditorClass[] = L"TableMod.Editor";
 constexpr wchar_t kPopupClass[] = L"TableMod.Popup";
 
 constexpr wchar_t kAppName[] = L"TableMod";
-constexpr wchar_t kAppVersion[] = L"1.2.2";
+constexpr wchar_t kAppVersion[] = L"1.3.0";
 constexpr wchar_t kRunValueName[] = L"TableMod";
 constexpr wchar_t kMutexName[] = L"Local\\TableMod.Reminder.SingleInstance";
 

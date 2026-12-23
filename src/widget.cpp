@@ -292,8 +292,11 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
     const BYTE lineAlpha = luminance >= 0.80 ? 255 : 65;
     const COLORREF overdueInk = luminance < 0.08 ? RGB(255, 171, 155) : luminance < 0.60 ? ink : ui::kDanger;
 
-    ui::FillRect(g, bg, RectF(0, 0, W, H));
-    ui::StrokeRoundRect(g, line, RectF(0.5f, 0.5f, W - 1.0f, H - 1.0f), a.radius * S, 1.0f, lineAlpha);
+    const RectF bounds(0, 0, W, H);
+    ui::FillRect(g, bg, bounds);
+    const COLORREF frame = luminance >= 0.80 ? ui::kWindowBorder : soft;
+    const BYTE frameAlpha = luminance >= 0.80 ? 255 : 145;
+    ui::StrokeInsetRoundRect(g, frame, bounds, a.radius * S, std::max(1.0f, std::round(S)), frameAlpha);
 
     // ---------------- Header ----------------
     ui::DrawAppMark(g, lo.mark);
@@ -323,7 +326,7 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         } else if (hovered) {
             ui::FillRoundRect(g, ui::kSurfaceAlt, r, 15.0f * S);
         } else {
-            ui::StrokeRoundRect(g, line, RectF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), 15.0f * S, 1.0f, lineAlpha);
+            ui::StrokeInsetRoundRect(g, line, r, 15.0f * S, 1.0f, lineAlpha);
         }
         ui::DrawText(g, L"置顶", r, 11.5f * S, ui::TSBold, on ? ui::kAccentDark : hovered ? ui::kInkSoft : soft, StringAlignmentCenter);
     }
@@ -358,17 +361,21 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
 
     const auto active = g_app->ActiveSorted();
     int overdueCount = 0;
+    size_t undatedCount = 0;
     for (const Reminder* r : active) {
-        if (r->due <= now) ++overdueCount;
+        if (r->undated) ++undatedCount;
+        else if (r->due <= now) ++overdueCount;
     }
 
     // ---------------- Section header ----------------
-    ui::DrawTextAt(g, L"接下来的提醒", lo.sectionLabel.X, lo.sectionLabel.Y, lo.sectionLabel.Width, lo.sectionLabel.Height,
+    const bool onlyUndated = undatedCount > 0 && undatedCount == active.size();
+    const wchar_t* section = onlyUndated ? L"待办事项" : (undatedCount > 0 ? L"提醒与待办" : L"接下来的提醒");
+    ui::DrawTextAt(g, section, lo.sectionLabel.X, lo.sectionLabel.Y, lo.sectionLabel.Width, lo.sectionLabel.Height,
                    12.5f * S, ui::TSBold, soft);
     if (!lo.empty) {
         const std::wstring right = overdueCount > 0
             ? std::to_wstring(overdueCount) + L" 条已逾期"
-            : std::to_wstring(active.size()) + L" 条待提醒";
+            : std::to_wstring(active.size()) + (onlyUndated ? L" 条待办" : (undatedCount > 0 ? L" 条待处理" : L" 条待提醒"));
         ui::DrawTextAt(g, right, lo.sectionRight.X, lo.sectionRight.Y, lo.sectionRight.Width, lo.sectionRight.Height,
                        11.5f * S, ui::TSRegular, overdueCount > 0 ? overdueInk : muted, StringAlignmentFar);
     }
@@ -376,7 +383,7 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
     // ---------------- Empty state ----------------
     if (lo.empty) {
         ui::FillRoundRect(g, ui::kSurface, lo.emptyCard, 16.0f * S);
-        ui::StrokeRoundRect(g, ui::kBorder, RectF(lo.emptyCard.X + 0.5f, lo.emptyCard.Y + 0.5f, lo.emptyCard.Width - 1.0f, lo.emptyCard.Height - 1.0f), 16.0f * S, 1.0f);
+        ui::StrokeInsetRoundRect(g, ui::kBorder, lo.emptyCard, 16.0f * S);
 
         const float buttonY = lo.emptyBtn.Y;
         if (lo.emptyCard.Height >= 160 * S) {
@@ -401,23 +408,27 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
         const Reminder* r = active[static_cast<size_t>(i)];
         const RectF card = lo.Item(i);
         const bool hovered = hover == WH_ITEM_BASE + i;
-        const bool overdue = r->due <= now;
+        const bool overdue = !r->undated && r->due <= now;
 
         ui::FillRoundRect(g, hovered ? ui::kSurfaceHover : ui::kSurface, card, 15.0f * S);
-        ui::StrokeRoundRect(g, hovered ? ui::kBorderStrong : ui::kBorder,
-                            RectF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1.0f, card.Height - 1.0f),
-                            15.0f * S, 1.0f);
+        ui::StrokeInsetRoundRect(g, hovered ? ui::kBorderStrong : ui::kBorder, card, 15.0f * S);
 
         // 左侧小圆点：逾期用红色，普通用强调色
         Gdiplus::SolidBrush dot(ui::C(overdue ? ui::kDanger : ui::kAccent));
         g.FillEllipse(&dot, card.X + 14.0f * S, card.Y + 19.0f * S, 6.0f * S, 6.0f * S);
 
         const float textX = card.X + 27.0f * S;
-        const float rightW = std::min(128.0f * S, card.Width * 0.38f);
+        const float rightW = r->undated ? 0.0f : std::min(128.0f * S, card.Width * 0.38f);
         const float textW = card.Width - 27.0f * S - rightW - 12.0f * S;
 
         ui::DrawText(g, r->title, RectF(textX, card.Y + 8.0f * S, textW, 25.0f * S),
                      15.0f * S, ui::TSBold, ui::kInk);
+
+        const RectF dateRect(textX, card.Y + 36.0f * S, textW, 22.0f * S);
+        if (r->undated) {
+            ui::DrawText(g, L"未定日期", dateRect, 12.0f * S, ui::TSRegular, ui::kMuted);
+            continue;
+        }
 
         // 目标日期 / 时间 + 重复周期
         std::wstring dateStr = model::FormatDateText(r->due, now);
@@ -435,7 +446,6 @@ void DrawWidget(Graphics& g, const WidgetLayout& lo, const WidgetAppearance& a, 
             }
             dateSize = ui::MeasureText(g, dateStr, datePx, ui::TSBold);
         }
-        const RectF dateRect(textX, card.Y + 36.0f * S, textW, 22.0f * S);
         ui::DrawText(g, dateStr, dateRect, datePx, ui::TSBold, overdue ? ui::kDanger : ui::kAccentDark);
         if (r->repeat != Repeat::None) {
             const std::wstring meta = L" · " + model::RepeatLabel(r->repeat);

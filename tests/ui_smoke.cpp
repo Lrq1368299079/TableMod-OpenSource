@@ -606,7 +606,7 @@ void TestFontAppearance(App& app, const std::wstring& dir) {
     Check(!app.appearance && app.data.settings.appearance.fontFamily == family, "save applies chosen UI font");
     Check(app.editor == editor && HasCaption(GetDlgItem(editor, 2001), L"未保存测试文字"), "live font switch preserves open editor draft");
     bool nativeFonts = true;
-    for (int id : {2001, 2002, 2003, 2004}) nativeFonts &= UsesNamedFont(GetDlgItem(editor, id), family);
+    for (int id : {2001, 2002, 2003, 2004, 2005}) nativeFonts &= UsesNamedFont(GetDlgItem(editor, id), family);
     Check(nativeFonts, "open editor text, date and time controls use selected font");
     Snap(editor, dir, L"22_font_editor.png");
     Snap(app.widget, dir, L"23_font_widget.png");
@@ -625,6 +625,100 @@ void TestFontAppearance(App& app, const std::wstring& dir) {
           "reset and save restores default font throughout open editor");
     app.CloseEditor();
     Pump(100);
+}
+
+std::wstring TestUndatedReminders(App& app, const std::wstring& snapDir) {
+    std::wstring error;
+    const wchar_t* title = L"整理桌面资料";
+    Check(EditorOpen(L"", error) && app.editor, "new editor opens for an undated todo");
+    if (!app.editor) return {};
+    HWND editor = app.editor;
+    HWND titleEdit = GetDlgItem(editor, 2001);
+    HWND date = GetDlgItem(editor, 2003);
+    HWND time = GetDlgItem(editor, 2004);
+    HWND check = GetDlgItem(editor, 2005);
+    Check(check && HasCaption(check, L"未定日期") && SendMessageW(check, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
+          "new reminder defaults to a date and offers the undated checkbox");
+    Check(IsWindowEnabled(date) && IsWindowVisible(date) && IsWindowEnabled(time) && IsWindowVisible(time),
+          "new date and time inputs start enabled");
+    SetDlgItemTextW(editor, 2001, title);
+    SetDlgItemTextW(editor, 2002, L"归档手头的资料");
+    SetFocus(titleEdit);
+    SendMessageW(titleEdit, WM_KEYDOWN, VK_TAB, 0);
+    Check(GetFocus() == check, "Tab reaches the undated checkbox");
+    SendMessageW(check, WM_KEYDOWN, VK_SPACE, 0);
+    SendMessageW(check, WM_KEYUP, VK_SPACE, 0);
+    Check(SendMessageW(check, BM_GETCHECK, 0, 0) == BST_CHECKED, "Space checks the undated checkbox");
+    Check(!IsWindowEnabled(date) && !IsWindowVisible(date) && !IsWindowEnabled(time) && !IsWindowVisible(time),
+          "checking undated disables both date and time inputs");
+    SendMessageW(check, WM_KEYDOWN, VK_TAB, 0);
+    Check(GetFocus() == GetDlgItem(editor, 2002), "Tab skips disabled date and time inputs");
+    Snap(editor, snapDir, L"25_editor_undated.png");
+    SendMessageW(editor, WM_APP_EDITOR_SAVE, 0, 0);
+    Check(!app.editor, "saving a new todo does not require a deadline");
+    const std::wstring id = IdByTitle(app, title);
+    const Reminder* todo = app.Find(id);
+    Check(todo && todo->undated && todo->due == 0 && todo->repeat == Repeat::None && todo->leadMinutes == 0 &&
+          todo->note == L"归档手头的资料", "todo saves title and note without scheduling information");
+    if (!todo || app.editor) {
+        app.CloseEditor();
+        return id;
+    }
+
+    app.Tick();
+    Check(!app.HasOverdue() && !app.activePopupValid && app.popupQueue.empty() &&
+          (!app.trayAdded || app.lastTrayTip.find(L"1 条待办") != std::wstring::npos),
+          "an undated todo has no popup, queue entry, or overdue status");
+    Snap(app.widget, snapDir, L"26_widget_undated.png");
+    app.OpenManager();
+    Snap(app.manager, snapDir, L"27_manager_undated.png");
+
+    const std::wstring scheduled = AddReminder(app, L"按时交付报告", L"", app.Now() + 3600, Repeat::None, 15);
+    app.Tick();
+    const auto active = app.ActiveSorted();
+    Check(active.size() == 2 && active.front()->id == scheduled && active.back()->id == id,
+          "dated reminders sort before undated todos");
+    app.DeleteReminder(scheduled);
+
+    const float widgetScale = GetDpiForWindow(app.widget) / 96.0f;
+    ClickClient(app.widget, 160 * widgetScale, 158 * widgetScale);
+    Check(app.editor && SendDlgItemMessageW(app.editor, 2005, BM_GETCHECK, 0, 0) == BST_CHECKED,
+          "clicking the todo card reopens its editor in undated mode");
+    if (!app.editor) return id;
+    SendDlgItemMessageW(app.editor, 2005, BM_CLICK, 0, 0);
+    Check(IsWindowEnabled(GetDlgItem(app.editor, 2003)) && IsWindowEnabled(GetDlgItem(app.editor, 2004)),
+          "unchecking undated re-enables both date and time controls");
+    SendMessageW(app.editor, WM_APP_EDITOR_SAVE, 0, 0);
+    Reminder* dated = app.Find(id);
+    Check(dated && !dated->undated && dated->due > app.Now() && dated->leadMinutes == 15,
+          "a todo can be converted into a scheduled reminder");
+    if (!dated || app.editor) {
+        app.CloseEditor();
+        return id;
+    }
+
+    dated->due = app.Now() + 60;
+    app.Tick();
+    Check(app.activePopupValid && app.activePopup.id == id, "adding a date enables normal reminder scheduling");
+    app.PopupSnooze(10);
+    Check(dated->snoozeUntil > app.Now(), "dated reminder has a pending snooze before conversion");
+    Check(EditorOpen(id, error) && app.editor, "a dated reminder can be edited back into a todo");
+    if (!app.editor) return id;
+    SendDlgItemMessageW(app.editor, 2005, BM_CLICK, 0, 0);
+    SendMessageW(app.editor, WM_APP_EDITOR_SAVE, 0, 0);
+    todo = app.Find(id);
+    Check(todo && todo->undated && todo->due == 0 && todo->lastNotifiedDue == 0 &&
+          todo->snoozeUntil == 0 && todo->snoozeForDue == 0 && !app.activePopupValid && app.popupQueue.empty(),
+          "converting to undated clears inherited reminders and snoozes");
+
+    const float managerScale = GetDpiForWindow(app.manager) / 96.0f;
+    ClickClient(app.manager, 54 * managerScale, 194 * managerScale);
+    Check(app.Find(id) && app.Find(id)->completed && app.Find(id)->undated, "manager completes an undated task");
+    ClickClient(app.manager, 220 * managerScale, 118 * managerScale);
+    ClickClient(app.manager, 54 * managerScale, 194 * managerScale);
+    Check(app.Find(id) && !app.Find(id)->completed && !app.activePopupValid, "manager restores a task without scheduling it");
+    ClickClient(app.manager, 96 * managerScale, 118 * managerScale);
+    return id;
 }
 
 } // namespace
@@ -872,14 +966,17 @@ int wmain(int argc, wchar_t** argv) {
         if (app.editor) {
             HWND titleControl = GetDlgItem(app.editor, 2001);
             HWND dateControl = GetDlgItem(app.editor, 2003);
+            HWND undatedControl = GetDlgItem(app.editor, 2005);
             Check(titleControl != nullptr, "editor has title edit control");
             if (titleControl) SetWindowTextW(titleControl, L"买牛奶");
             Pump(80);
-            if (titleControl && dateControl) {
+            if (titleControl && dateControl && undatedControl) {
                 SetFocus(titleControl);
                 SendMessageW(titleControl, WM_KEYDOWN, VK_TAB, 0);
+                Check(GetFocus() == undatedControl, "Tab moves focus from title to the undated checkbox");
+                SendMessageW(undatedControl, WM_KEYDOWN, VK_TAB, 0);
                 Pump(30);
-                Check(GetFocus() == dateControl, "Tab moves focus from title to date picker");
+                Check(GetFocus() == dateControl, "Tab moves focus from the unchecked checkbox to the date picker");
                 SetFocus(titleControl);
                 SendMessageW(titleControl, WM_KEYDOWN, VK_RETURN, 0);
             } else {
@@ -1065,8 +1162,9 @@ int wmain(int argc, wchar_t** argv) {
         app.CompleteReminder(id2);
     }
 
-    // Relaunch with a fixed size and no reminders, then check the compact empty layout.
     clearForEngine();
+    const std::wstring todoId = TestUndatedReminders(app, snapDir);
+    // Relaunch with the todo, then remove it and check the compact empty layout.
     app.data.settings.appearance = {320, 248, 64, 23, 30, 45};
     app.ToggleAutoStart();
     app.Exit();
@@ -1077,6 +1175,10 @@ int wmain(int argc, wchar_t** argv) {
     Check(reopened.Initialize(GetModuleHandleW(nullptr), dataDir, error), "relaunch with saved settings");
     if (reopened.widget) {
         Check(reopened.data.settings.autoStart && reopened.IsAutoStartEnabled(), "startup enabled across relaunch");
+        const Reminder* todo = reopened.Find(todoId);
+        Check(todo && todo->undated && todo->due == 0 && !reopened.HasOverdue() && !reopened.activePopupValid,
+              "undated todo reloads without a deadline, overdue status, or popup");
+        reopened.DeleteReminder(todoId);
         reopened.ToggleAutoStart();
         Pump(80);
         const int dpi = GetDpiForWindow(reopened.widget);

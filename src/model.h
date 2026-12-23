@@ -23,6 +23,8 @@ struct Reminder {
     std::wstring title;
     std::wstring note;
 
+    // 未定日期的待办没有调度信息。
+    bool undated = false;
     // 当前这一次（下一次）目标时间。重复提醒在每次到期/完成后推进到下一周期。
     int64_t due = 0;
     Repeat repeat = Repeat::None;
@@ -107,6 +109,7 @@ const wchar_t* RepeatKey(Repeat repeat);
 Repeat RepeatFromKey(std::wstring_view key);
 std::wstring RepeatLabel(Repeat repeat);
 bool IsRepeating(const Reminder& reminder);
+void ClearSchedule(Reminder& reminder);
 
 const std::vector<int>& LeadOptions();
 bool IsValidLead(int minutes);

@@ -135,6 +135,17 @@ void StrokeRoundRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF&
     g.DrawPath(&pen, &path);
 }
 
+void StrokeInsetRoundRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF& bounds,
+                         float radius, float width, BYTE alpha) {
+    // Center the pen inside the bounds and keep the corner arcs concentric.
+    // An integer-width outline on integer bounds covers whole pixels along straight sides.
+    const float inset = width * 0.5f;
+    Gdiplus::RectF rect = bounds;
+    rect.Inflate(-inset, -inset);
+    if (rect.Width <= 0 || rect.Height <= 0) return;
+    StrokeRoundRect(g, color, rect, std::max(0.0f, radius - inset), width, alpha);
+}
+
 void DrawLine(Gdiplus::Graphics& g, float x1, float y1, float x2, float y2, COLORREF color, float width, BYTE alpha) {
     Gdiplus::Pen pen(C(color, alpha), width);
     StylePen(pen);
@@ -312,10 +323,11 @@ void ApplyRoundedWindowChrome(HWND hwnd) {
 
 void ApplyLightTitleBar(HWND hwnd, COLORREF caption, COLORREF text) {
     BOOL dark = FALSE;
-    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
-    DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
-    DwmSetWindowAttribute(hwnd, 36, &text, sizeof(text));
-    DwmSetWindowAttribute(hwnd, 34, &caption, sizeof(caption));
+    const COLORREF border = caption == kBg ? kWindowBorder : DWMWA_COLOR_DEFAULT;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
 }
 
 void ShowForegroundWindow(HWND hwnd) {
@@ -383,7 +395,7 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, D
                     : disabled ? kMuted : selected ? kAccentDark : kInk;
                 Gdiplus::Graphics g(draw->hDC);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+                g.SetTextRenderingHint(Gdiplus::TextRenderingHintSystemDefault);
                 const auto r = RectFOf(draw->rcItem);
                 FillRect(g, bg, r);
                 if (label.separator) {

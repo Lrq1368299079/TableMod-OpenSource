@@ -124,8 +124,9 @@ void PaintPopup(HWND hwnd, HDC dc) {
         const float w = static_cast<float>(lo.width);
         const float h = static_cast<float>(lo.height);
 
-        ui::FillRect(g, ui::kSurface, RectF(0, 0, w, h));
-        ui::StrokeRoundRect(g, ui::kBorder, RectF(0.5f, 0.5f, w - 1.0f, h - 1.0f), dp(18.0f), 1.0f);
+        const RectF bounds(0, 0, w, h);
+        ui::FillRect(g, ui::kSurface, bounds);
+        ui::StrokeInsetRoundRect(g, ui::kWindowBorder, bounds, dp(18.0f), std::max(1.0f, std::round(S)));
 
         // 顶部：品牌标记 + 关闭按钮
         const RectF mark(dp(20.0f), dp(16.0f), dp(24.0f), dp(24.0f));

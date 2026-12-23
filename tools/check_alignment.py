@@ -1,4 +1,4 @@
-"""Check visible text centering in the 96-DPI UiSmoke snapshots (Pillow required).
+"""Check text alignment and clarity in the 96-DPI UiSmoke snapshots (Pillow required).
 
 Run: python tools/check_alignment.py build/candidate-v1.2.0-resize/snapshots
 The test compares visible glyph bounds to the center of each control's content
@@ -44,6 +44,37 @@ def accent(c):
     return c[0] > c[1] + 25 and c[0] > c[2] + 30 and c[1] < 135
 
 
+def luminance(color):
+    def linear(channel):
+        channel /= 255
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    return sum(linear(channel) * weight for channel, weight in zip(color, (0.2126, 0.7152, 0.0722)))
+
+
+def contrast(a, b):
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def check_window_outline(name, minimum):
+    im = image(name)
+    x, y = im.width // 2, im.height // 2
+    sides = (((x, 0), (0, 1)), ((0, y), (1, 0)),
+             ((im.width - 1, y), (-1, 0)), ((x, im.height - 1), (0, -1)))
+    ratios = []
+    one_pixel = True
+    for (xx, yy), (dx, dy) in sides:
+        edge = im.getpixel((xx, yy))
+        interior = im.getpixel((xx + dx, yy + dy))
+        ratios.append(contrast(edge, interior))
+        one_pixel &= interior == im.getpixel((xx + 2 * dx, yy + 2 * dy))
+    weakest = min(ratios)
+    ok = one_pixel and weakest >= minimum
+    checks.append(ok)
+    print(f"{'PASS' if ok else 'FAIL'} {name} outline: {weakest:.2f}:1, one pixel={one_pixel}")
+
+
 def check(name, label, box, predicate, *, region=None, horizontal=True, tolerance=2.5):
     im = image(name)
     x, y, w, h = box
@@ -61,7 +92,8 @@ def check(name, label, box, predicate, *, region=None, horizontal=True, toleranc
     dy = (ink[1] + ink[3]) / 2 - (y + h / 2)
     ok = (not horizontal or abs(dx) <= tolerance) and abs(dy) <= tolerance
     checks.append(ok)
-    print(f"{'PASS' if ok else 'FAIL'} {label}: dx={dx:+.1f}px dy={dy:+.1f}px")
+    offset = f"dx={dx:+.1f}px dy={dy:+.1f}px" if horizontal else f"dy={dy:+.1f}px"
+    print(f"{'PASS' if ok else 'FAIL'} {label}: {offset}")
 
 
 def pill(name, label, region, bg, predicate):
@@ -72,6 +104,17 @@ def pill(name, label, region, bg, predicate):
     else:
         print(f"FAIL {label}: missing pill")
         checks.append(False)
+
+
+def manager_toggle(name, label, track_x):
+    track = bounds(image(name), (track_x, 609, 32, 26), lambda c: c in ((204, 90, 52), (205, 195, 181)))
+    if not track:
+        print(f"FAIL {label}: missing toggle")
+        checks.append(False)
+        return
+    text_x = track_x + 36
+    check(name, label, (text_x, track[1], 65, track[3] - track[1]), dark,
+          region=(text_x, 605, 65, 34), horizontal=False, tolerance=0.5)
 
 
 # Default and compact widget controls.
@@ -90,6 +133,9 @@ for name, width in [("02_widget_items.png", 400), ("16_widget_compact_empty.png"
     else:
         check(name, "compact empty widget first reminder", (86, 187, 148, 34), light)
 check("01_widget_empty.png", "default empty widget first reminder", (126, 240, 148, 34), light)
+check_window_outline("02_widget_items.png", 1.7)
+check_window_outline("16_widget_compact_empty.png", 3.0)
+check_window_outline("06_popup.png", 1.7)
 
 # Management page: tabs, header/row/foot controls, every visible full countdown and meta pill.
 for name, done in [("03_manager_active.png", False), ("09_manager_completed.png", True)]:
@@ -99,11 +145,15 @@ for name, done in [("03_manager_active.png", False), ("09_manager_completed.png"
     for i in range(2 if done else 4):
         y = 149 + 100 * i
         pill(name, f"manager {'done' if done else 'active'} badge {i+1}", (710, y+10, 148, 30), (226, 240, 235) if done else (250,232,222), dark if done else accent)
-        check(name, f"manager row {i+1} {'restore' if done else 'edit'}", (760, y+50, 46, 26), dark)
-        check(name, f"manager row {i+1} delete", (810, y+50, 46, 26), dark)
+        check(name, f"manager row {i+1} {'restore' if done else 'edit'}", (760, y+50, 46, 26), dark, tolerance=1.0)
+        check(name, f"manager row {i+1} delete", (810, y+50, 46, 26), dark, tolerance=1.0)
         pill(name, f"manager row {i+1} lead", (256, y+33, 160, 24), (239,234,225), dark)
         if not done and i in (0, 1, 3):
             pill(name, f"manager row {i+1} repeat", (256, y+33, 160, 24), (226,240,235), dark)
+
+for name in ("03_manager_active.png", "09_manager_completed.png", "24_font_manager.png", "27_manager_undated.png"):
+    manager_toggle(name, f"{name} startup label vs toggle", 30)
+    manager_toggle(name, f"{name} sound label vs toggle", 144)
 
 # Editor: selected short options and action buttons; exclude arrows from glyph measurement.
 for name in ("04_editor_new.png", "05_editor_edit.png"):
@@ -113,6 +163,21 @@ for name in ("04_editor_new.png", "05_editor_edit.png"):
     check(name, f"{name} save", (474, 540, 136, 42), light)
     check(name, f"{name} date value", (30, 194, 246, 42), dark, region=(36, 206, 205, 18), tolerance=3)
     check(name, f"{name} time value", (292, 194, 142, 42), dark, region=(298, 206, 110, 18), tolerance=3)
+
+for name in ("04_editor_new.png", "05_editor_edit.png", "25_editor_undated.png"):
+    label = bounds(image(name), (30, 167, 100, 22), dark)
+    if label:
+        check(name, f"{name} undated option vs date heading", (165, label[1], 60, label[3] - label[1]), dark,
+              region=(163, 167, 70, 22), horizontal=False, tolerance=1.0)
+    else:
+        print(f"FAIL {name}: missing date heading")
+        checks.append(False)
+
+hint = image("04_editor_new.png").crop((460, 33, 610, 53))
+hint_contrast = contrast(min(hint.getdata(), key=luminance), hint.getpixel((0, 0)))
+hint_readable = hint_contrast >= 4.0
+checks.append(hint_readable)
+print(f"{'PASS' if hint_readable else 'FAIL'} editor keyboard hint contrast: {hint_contrast:.2f}:1")
 
 # Appearance: number slots are centered; the radius value and unit form one group.
 for name in ("12_appearance_default.png", "13_appearance_custom.png"):

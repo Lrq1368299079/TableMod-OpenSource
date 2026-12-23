@@ -35,8 +35,8 @@ constexpr COLORREF kSurfaceHover = RGB(250, 247, 241);
 constexpr COLORREF kField = RGB(255, 255, 255);
 constexpr COLORREF kInk = RGB(39, 43, 46);
 constexpr COLORREF kInkSoft = RGB(77, 80, 79);
-constexpr COLORREF kMuted = RGB(116, 114, 106);
-constexpr COLORREF kFaint = RGB(157, 152, 142);
+constexpr COLORREF kMuted = RGB(103, 100, 93);
+constexpr COLORREF kFaint = RGB(123, 114, 102);
 constexpr COLORREF kAccent = RGB(204, 90, 52);
 constexpr COLORREF kAccentDark = RGB(157, 67, 37);
 constexpr COLORREF kAccentSoft = RGB(250, 232, 222);
@@ -45,8 +45,9 @@ constexpr COLORREF kTeal = RGB(35, 109, 101);
 constexpr COLORREF kTealSoft = RGB(226, 240, 235);
 constexpr COLORREF kDanger = RGB(177, 61, 56);
 constexpr COLORREF kDangerSoft = RGB(251, 232, 228);
-constexpr COLORREF kBorder = RGB(226, 219, 207);
-constexpr COLORREF kBorderStrong = RGB(207, 197, 182);
+constexpr COLORREF kBorder = RGB(215, 205, 190);
+constexpr COLORREF kBorderStrong = RGB(199, 187, 170);
+constexpr COLORREF kWindowBorder = RGB(186, 173, 154);
 constexpr COLORREF kShadow = RGB(76, 62, 47);
 
 inline Gdiplus::Color C(COLORREF c, BYTE alpha = 255) {
@@ -71,6 +72,7 @@ void AddRoundRect(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& rect, float
 void FillRoundRect(Gdiplus::Graphics& g, Gdiplus::Brush& brush, const Gdiplus::RectF& rect, float radius);
 void FillRoundRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF& rect, float radius, BYTE alpha = 255);
 void StrokeRoundRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF& rect, float radius, float width = 1.0f, BYTE alpha = 255);
+void StrokeInsetRoundRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF& bounds, float radius, float width = 1.0f, BYTE alpha = 255);
 void DrawLine(Gdiplus::Graphics& g, float x1, float y1, float x2, float y2, COLORREF color, float width = 1.0f, BYTE alpha = 255);
 void FillRect(Gdiplus::Graphics& g, COLORREF color, const Gdiplus::RectF& rect, BYTE alpha = 255);
 
@@ -137,7 +139,7 @@ void PaintBuffered(HWND hwnd, HDC targetDc, Fn fn) {
         Gdiplus::Graphics g(mem);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintSystemDefault);
         g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
         fn(g);
     }

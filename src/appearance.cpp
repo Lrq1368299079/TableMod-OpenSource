@@ -220,7 +220,7 @@ void Paint(HWND hwnd, HDC dc, const AppearanceState& st) {
             const bool focus = GetFocus() == GetDlgItem(hwnd, f.id);
             const COLORREF border = f.id == st.invalid ? ui::kDanger : focus ? ui::kAccent : ui::kBorder;
             ui::FillRoundRect(g, ui::kField, r, 10);
-            ui::StrokeRoundRect(g, border, r, 10, focus ? 1.5f : 1);
+            ui::StrokeInsetRoundRect(g, border, r, 10, focus ? 1.5f : 1);
             if (f.id == IDC_WIDGET_RADIUS) {
                 ui::DrawTextAt(g, L"px", r.GetRight() - 29, r.Y, 25, r.Height, 12, ui::TSRegular, ui::kMuted);
             }
@@ -251,7 +251,7 @@ void DrawButton(const DRAWITEMSTRUCT& item, float scale) {
         r.Inflate(-scale, -scale);
         if (item.CtlID == IDC_UI_FONT) {
             ui::FillRoundRect(g, pressed ? ui::kSurfaceHover : ui::kField, r, 10 * scale);
-            ui::StrokeRoundRect(g, focused ? ui::kAccent : ui::kBorder, r, 10 * scale, focused ? 1.5f * scale : scale);
+            ui::StrokeInsetRoundRect(g, focused ? ui::kAccent : ui::kBorder, r, 10 * scale, focused ? 1.5f * scale : scale);
             wchar_t label[96]{};
             GetWindowTextW(item.hwndItem, label, ARRAYSIZE(label));
             ui::DrawTextAt(g, label, r.X + 31 * scale, r.Y, r.Width - 62 * scale, r.Height,
@@ -264,7 +264,7 @@ void DrawButton(const DRAWITEMSTRUCT& item, float scale) {
             ui::FillRoundRect(g, primary ? (pressed ? ui::kAccentDark : ui::kAccent) : ui::kSurfaceAlt, r, r.Height / 2);
         }
         if (focused || item.CtlID == IDCANCEL) {
-            ui::StrokeRoundRect(g, focused ? ui::kAccentDark : ui::kBorderStrong, r, r.Height / 2, scale);
+            ui::StrokeInsetRoundRect(g, focused ? ui::kAccentDark : ui::kBorderStrong, r, r.Height / 2, scale);
         }
         wchar_t label[32]{};
         GetWindowTextW(item.hwndItem, label, ARRAYSIZE(label));
