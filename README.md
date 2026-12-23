@@ -158,26 +158,27 @@ TableMod is a lightweight native desktop reminder app for **Windows 11**. Its de
 
 Current version **V1.4.0** (2026-12-23). [Download V1.4.0](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/tag/v1.4.0)
 
-**New in V1.4.0:** Select Chinese or English under Appearance → Language, preview the draft, and save to apply it across the widget, manager, editor, menus and reminder pop-ups. The preference is stored locally; reminder titles and notes remain unchanged. Compact dates use Mon–Sun and Jan–Dec, without resizing the existing main windows or changing their theme.
+**New in V1.4.0:** The widget, manager, editor, menus, and reminder pop-ups are available in English. Compact dates use Mon–Sun and Jan–Dec. [English interface previews](#interface-previews)
 
 V1.4.0 adds **Quick entry** to the new reminder window. Enter “Remind me to submit homework tomorrow at 10 am” or “Every Friday at 8 am remind me to attend class”, then select Fill fields or press Enter. Supported Chinese and English sentences are parsed locally into editable fields, with an on-time alert by default. Review and save explicitly; no reminder is created by parsing alone.
 
 The example appears only as placeholder text inside the input; feedback below it appears after parsing.
 
-V1.3.0 adds undated to-dos, aligns reminder manager controls, and improves the clarity of window outlines and small text. [Interface screenshots](#界面预览)
+V1.3.0 adds undated to-dos, aligns reminder manager controls, and improves the clarity of window outlines and small text.
 
 ### Quick start
 
 1. Download the Windows x64 portable ZIP, extract it, and open `TableMod v1.4.0.exe`. [GitHub Releases](https://github.com/Lrq1368299079/TableMod-OpenSource/releases/latest)
 2. The widget appears in the lower-right corner of the primary display, and the TableMod icon appears in the system tray.
-3. Click **New** or **Create your first reminder**. Enter a sentence in Quick entry and choose Fill fields or press Enter, then review and save; manual entry remains available. Select **No date** for an undated to-do.
-4. The widget keeps running after the manager closes. To quit, right-click the widget or tray icon and select **Exit TableMod** (退出 TableMod).
+3. If TableMod opens in Chinese, [switch the interface to English](#switch-the-interface-to-english).
+4. Click **New** or **Create your first reminder**. Enter a sentence in Quick entry and choose Fill fields or press Enter, then review and save. You can also fill the form manually or select **No date** for an undated to-do.
+5. The widget keeps running after the manager closes. To quit, right-click the widget or tray icon and select **Exit TableMod** (退出 TableMod).
 
 > Windows SmartScreen may show an unknown-publisher prompt when you first launch an unsigned build. TableMod runs with standard user permissions and stores its data locally.
 
 ### Widget appearance
 
-Open **Appearance** (外观) from the widget header, or choose **Appearance Settings** (外观设置) in the manager footer or the widget or tray menu. The preview updates as you make changes. Click **Save Settings** (保存设置) or press Enter to apply them. Click **Cancel** (取消) or press Esc to discard edits in the settings dialog.
+Open **Style** (外观) from the widget header or **Appearance** (外观设置) from the manager footer or the widget or tray menu. The preview updates as you make changes. Click **Save** (保存设置) or press Enter to apply them. Click **Cancel** (取消) or press Esc to discard your edits.
 
 | Setting | Range | Default |
 | --- | --- | --- |
@@ -188,9 +189,29 @@ Open **Appearance** (外观) from the widget header, or choose **Appearance Sett
 | App font | Choose an available installed font | Microsoft YaHei UI |
 | Language | Chinese or English, applied on Save | Chinese |
 
-Dragging the widget edges resizes it immediately. Releasing the mouse saves its size and position. A width change preserves automatic height, while a height change switches to fixed height. Re-enable **Automatic Height** (自动高度) in Appearance Settings when needed. Widget dimensions follow Windows scaling and fit within the display work area. **Restore Defaults** (恢复默认) resets the appearance and font when saved.
+Dragging the widget edges resizes it immediately. Releasing the mouse saves its size and position. A width change preserves automatic height, while a height change switches to fixed height. Re-enable **Auto ht.** (自动高度) in Appearance when needed. Widget dimensions follow Windows scaling and fit within the display work area. **Reset** (恢复默认) resets the appearance and font when saved.
 
-The chosen font is previewed live and applied to the app's windows and menus when saved. Microsoft YaHei UI is the fallback when the saved font is unavailable. The brand keeps its own typeface. Windows draws title bars and system UI; the English date pop-up is localized within TableMod. [Appearance screenshots](#挂件外观)
+The chosen font is previewed live and applied to the app's windows and menus when saved. Microsoft YaHei UI is the fallback when the saved font is unavailable. The brand keeps its own typeface. Windows draws title bars and system UI; the English date pop-up is localized within TableMod.
+
+#### Switch the interface to English
+
+1. In the widget header, click **外观** (Style). You can also click **外观设置** (Appearance) at the bottom of the reminder manager, or right-click the widget or the tray icon and choose **外观设置…**.
+2. Open the **界面语言** (Language) dropdown near the bottom of the settings window and choose **English**. The settings window and widget preview switch to English.
+3. Click **Save** in the lower-right corner. The rest of TableMod switches to English without a restart. Your reminder titles and notes keep their original text.
+
+![TableMod appearance settings with English selected in Language and the Save button visible](docs/screenshots/language-en.png)
+
+### Interface previews
+
+| Desktop widget | Reminder manager |
+| --- | --- |
+| ![English desktop widget showing upcoming reminders and countdowns](docs/screenshots/widget-en.png) | ![English reminder manager showing pending reminders and their schedules](docs/screenshots/manager-en.png) |
+
+![English new reminder window with Quick entry filled for a weekly reminder](docs/screenshots/quick-entry-en.png)
+
+| Date picker | Reminder pop-up |
+| --- | --- |
+| ![English date picker with weekday abbreviations and Today and Cancel buttons](docs/screenshots/calendar-en.png) | ![English reminder pop-up with Dismiss, Snooze 10 min, and Done buttons](docs/screenshots/popup-en.png) |
 
 ### Features
 
